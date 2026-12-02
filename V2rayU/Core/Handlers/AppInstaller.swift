@@ -182,7 +182,7 @@ actor AppInstaller: NSObject {
         if !needRunInstall {
             let toolVersion = shell(launchPath: "/bin/bash", arguments: ["-c", "\(v2rayUTool) version"])
             if let version = toolVersion {
-                if version.contains("Usage:") || version.compare("4.0.0", options: .numeric) == .orderedAscending {
+                if version.contains("Usage:") || version.compare("4.1.0", options: .numeric) == .orderedAscending {
                     installReason = "V2rayUTool version too old"
                     needRunInstall = true
                 }

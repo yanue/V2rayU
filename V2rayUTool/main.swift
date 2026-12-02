@@ -10,7 +10,7 @@ import Cocoa
 import SystemConfiguration
 
 var authRef: AuthorizationRef?
-let _version = "4.0.0"
+let _version = "4.1.0"
 
 class V2rayUTool: NSObject {
     static let usage = "Usage: \n V2rayUTool -mode <global|manual|pac|off> -pac <url> -http-port <port> -sock-port <port> \n V2rayUTool -dns-setup <ip> \n V2rayUTool -dns-restore <ip1> [ip2] ... \n V2rayUTool -dns-clear \n V2rayUTool version"
@@ -32,6 +32,10 @@ class V2rayUTool: NSObject {
         }
         if arguments.count >= 2 {
             switch arguments[1] {
+            case "-tun-dns-set" where arguments.count == 3:
+                exit(updateTunDns(address: arguments[2], legacy: nil) ? 0 : 1)
+            case "-tun-dns-reset" where arguments.count == 2 || arguments.count == 3:
+                exit(updateTunDns(address: nil, legacy: arguments.dropFirst(2).first) ? 0 : 1)
             case "-dns-setup" where arguments.count >= 3:
                 dnsSetup(address: arguments[2])
                 return
@@ -131,6 +135,64 @@ class V2rayUTool: NSObject {
     }
 
     // MARK: - DNS
+
+    // Store ownership and the DNS change in the same locked preferences transaction.
+    // Only ServerAddresses belongs to TUN; preserve search domains and other keys.
+    static func updateTunDns(address: String?, legacy: String?) -> Bool {
+        guard AuthorizationCreate(nil, nil, [.interactionAllowed, .extendRights, .preAuthorize], &authRef) == noErr,
+              let authRef,
+              let prefs = SCPreferencesCreateWithAuthorization(nil, "V2rayU" as CFString, nil, authRef) else { return false }
+        guard SCPreferencesLock(prefs, true) else { return false }
+        defer { SCPreferencesUnlock(prefs) }
+        SCPreferencesSynchronize(prefs)
+        if address == nil && legacy == nil && SCPreferencesGetValue(prefs, tunDnsJournal) == nil { return true }
+        guard stageTunDns(in: prefs, address: address, legacy: legacy) else { return false }
+        return SCPreferencesCommitChanges(prefs) && SCPreferencesApplyChanges(prefs)
+    }
+
+    private static let tunDnsJournal = "net.yanue.V2rayU.TunDNS" as CFString
+
+    static func stageTunDns(in prefs: SCPreferences, address: String?, legacy: String?) -> Bool {
+        guard let services = SCPreferencesGetValue(prefs, kSCPrefNetworkServices) as? [String: NSDictionary] else { return false }
+        let journal = tunDnsJournal
+        let records = SCPreferencesGetValue(prefs, journal) as? [String: [String: Any]] ?? [:]
+        var next = [String: [String: Any]]()
+        let servers = kSCPropNetDNSServerAddresses as String
+        for (id, service) in services {
+            let record = records[id]
+            let hardware = service.value(forKeyPath: "Interface.Hardware") as? String ?? ""
+            guard record != nil || ["AirPort", "Wi-Fi", "Ethernet"].contains(hardware) else { continue }
+            let dnsPath = "/NetworkServices/\(id)/DNS" as CFString
+            let existing = service["DNS"] as? [String: Any]
+            var dns = existing ?? [:]
+            let current = dns[servers] as? [String]
+            let previous = record?["placeholder"] as? String
+            let owned = previous.map { current == [$0] } ?? false
+            if let address {
+                var snapshot = owned ? (record ?? [:]) : ["hadDNS": existing != nil]
+                if !owned { snapshot["original"] = current }
+                snapshot["placeholder"] = address
+                next[id] = snapshot
+                dns[servers] = [address]
+            } else if owned {
+                dns[servers] = record?["original"]
+            } else if record == nil, let legacy, current == [legacy] {
+                // Old global snapshots cannot identify which service supplied them.
+                dns.removeValue(forKey: servers)
+            } else {
+                continue
+            }
+            if dns.isEmpty && record?["hadDNS"] as? Bool != true {
+                guard SCPreferencesPathRemoveValue(prefs, dnsPath) else { return false }
+            } else {
+                guard SCPreferencesPathSetValue(prefs, dnsPath, dns as CFDictionary) else { return false }
+            }
+        }
+        if next.isEmpty {
+            if !records.isEmpty && !SCPreferencesRemoveValue(prefs, journal) { return false }
+        } else if !SCPreferencesSetValue(prefs, journal, next as CFDictionary) { return false }
+        return true
+    }
 
     static func dnsSetup(address: String?) {
         let authErr = AuthorizationCreate(nil, nil, [.interactionAllowed, .extendRights, .preAuthorize], &authRef)
