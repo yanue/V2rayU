@@ -793,52 +793,38 @@ actor V2rayLaunch {
     }
 
     /// TUN 启动后把系统 DNS 指向占位地址（通过 V2rayUTool 提权），使系统 DNS 查询进入 TUN 由 hijack-dns 分流。
-    /// 原因与地址选择见 TunConfigHandler.systemDnsAddress。
+    /// 原始 DNS 由 V2rayUTool 在 SCPreferences 锁事务内按网络服务 ID 记录，原因与地址选择见 TunConfigHandler.systemDnsAddress。
     nonisolated static func setupTunDns() {
         let dnsServer = TunConfigHandler.systemDnsAddress()
-        let current = readCurrentDns()
-        let lastSet = UserDefaults.get(forKey: .tunDnsSetValue)
-        // 上次写入后未恢复（异常退出）且系统 DNS 仍是当时写入的值: 沿用当时记录的用户原始 DNS;
-        // 否则以当前值为用户原始 DNS。
-        if lastSet.isEmpty || current != [lastSet] {
-            UserDefaults.set(forKey: .tunDnsOriginal, value: current.joined(separator: " "))
-        }
-        // 系统 DNS 已是占位地址（上次恢复失败）时先清除再设置: 只有 DNS 配置真正变化时 mDNSResponder 才会清空缓存,
-        // 否则 TUN 不在期间直连占位 DNS 得到的污染结果（如 google → 69.171.235.22）会被继续使用。
-        if current == [dnsServer] {
-            _ = try? runCommand(at: v2rayUTool, with: ["-dns-clear"])
-        }
-        if (try? runCommand(at: v2rayUTool, with: ["-dns-setup", dnsServer])) != nil {
-            UserDefaults.set(forKey: .tunDnsSetValue, value: dnsServer)
-            logger.info("DNS set to \(dnsServer), original=\(current)")
-        } else {
-            logger.warning("DNS change failed")
+        do {
+            let output = try runCommand(at: v2rayUTool, with: ["-tun-dns-set", dnsServer])
+            if output.contains("Usage:") {
+                logger.warning("setupTunDns: V2rayUTool does not support -tun-dns-set")
+                return
+            }
+            logger.info("DNS set to \(dnsServer)")
+        } catch {
+            logger.warning("DNS change failed: \(error)")
         }
     }
 
-    /// 恢复 TUN 启动前的用户 DNS。仅当记录表明本程序写入过 DNS 时才生效（不会误改用户自己的 DNS）;
-    /// 若用户在此期间手动改过系统 DNS, 尊重用户设置, 只清除记录。
+    /// 恢复 TUN 启动前各网络服务的原始 DNS。由 V2rayUTool 按服务 ID 校验占位地址并恢复：
+    /// 仅恢复仍为占位地址的服务，保留 SearchDomains 等字段及用户在此期间手动修改的 DNS。
     /// 停止 TUN 时调用; App 启动时也调用一次以恢复上次异常退出的残留。
     nonisolated static func restoreTunDns() {
-        let lastSet = UserDefaults.get(forKey: .tunDnsSetValue)
-        guard !lastSet.isEmpty else {
-            logger.info("restoreTunDns skip: DNS was not set by V2rayU")
-            return
-        }
-        let original = UserDefaults.get(forKey: .tunDnsOriginal).split(separator: " ").map(String.init)
-        let current = readCurrentDns()
-        guard current == [lastSet] else {
-            logger.info("restoreTunDns: system DNS changed by user (\(current)), keep it")
+        let legacy = UserDefaults.get(forKey: .tunDnsSetValue)
+        let args = ["-tun-dns-reset"] + (legacy.isEmpty ? [] : [legacy])
+        do {
+            let output = try runCommand(at: v2rayUTool, with: args)
+            if output.contains("Usage:") {
+                logger.warning("restoreTunDns: V2rayUTool does not support -tun-dns-reset")
+                return
+            }
             clearTunDnsRecord()
-            return
-        }
-        let args = original.isEmpty ? ["-dns-clear"] : ["-dns-restore"] + original
-        if (try? runCommand(at: v2rayUTool, with: args)) != nil {
-            clearTunDnsRecord()
-            logger.info("DNS restored to \(original.isEmpty ? "DHCP" : original.joined(separator: " "))")
-        } else {
-            // 保留记录, 下次停止/启动时重试
-            logger.warning("restoreTunDns failed, will retry later")
+            logger.info("DNS restored per network service")
+        } catch {
+            // 保留旧记录, 下次停止/启动时重试
+            logger.warning("restoreTunDns failed, will retry later: \(error)")
         }
     }
 
@@ -859,7 +845,8 @@ actor V2rayLaunch {
         candidates.insert(UserDefaults.get(forKey: .tunDnsRemote, defaultValue: "1.1.1.1"))
         let current = readCurrentDns()
         if UserDefaults.get(forKey: .tunDnsSetValue).isEmpty, current.count == 1, candidates.contains(current[0]) {
-            guard (try? runCommand(at: v2rayUTool, with: ["-dns-clear"])) != nil else {
+            guard let output = try? runCommand(at: v2rayUTool, with: ["-tun-dns-reset", current[0]]),
+                  !output.contains("Usage:") else {
                 logger.warning("migrateLegacyTunDns: clear failed, will retry next launch")
                 return
             }

@@ -328,7 +328,7 @@ final class DiagnosticsViewModel: ObservableObject {
             shell(launchPath: "/bin/bash", arguments: ["-c", "\(v2rayUTool) version"])
         }
         if let version = toolVersion {
-            if version.contains("Usage:") || version.compare("4.0.0", options: .numeric) == .orderedAscending {
+            if version.contains("Usage:") || version.compare("4.1.0", options: .numeric) == .orderedAscending {
                 details.append("✗ \(String(localized: .DiagSubVersionTooOld))")
                 return .fail(.v2rayUTool, subtitle: details.joined(separator: "\n"),
                              problem: String(localized: .DiagToolVersionOld), action: .fixTool)
