@@ -907,6 +907,15 @@
 "TunRemoteDns" = "Tun 国外 DNS";
 "TunRemoteDnsTip" = "TUN 模式下作为 remote-dns，经代理以 DoH 解析国外域名。系统 DNS 会临时设为国内公共 DNS（如 114.114.114.114），由 TUN 统一分流（国内域名走国内 DNS），停止时恢复。";
 "TunChinaDns" = "Tun 国内 DNS";
+"TunChinaDnsPlaceholder" = "223.5.5.5";
+"TunChinaDnsAddress" = "国内 DNS 服务器";
+"TunChinaDnsModeManual" = "手动指定";
+"TunChinaDnsModeDhcp" = "跟随网络（DHCP）";
+"TunChinaDnsModeTip" = "跟随网络（DHCP）使用当前网络下发的 DNS，漫游切换网络无需修改设置。取不到当前网络 DNS 时回退到下面的国内 DNS 服务器。";
+"TunChinaDnsDhcpCurrent" = "当前 DNS";
+"TunChinaDnsDhcpNone" = "未取到（将回退到手动地址）";
+"TunDhcpDnsDomains" = "强制走 DHCP DNS 的后缀";
+"TunDhcpDnsDomainsTip" = "列出的域名后缀永远用当前网络 DHCP 下发的 DNS 解析，优先级高于国内 DNS，适合只有内部 DNS 能解析的内网域名。一行一个或用逗号分隔，如 .internal、.corp、example.local。";
 "TunSystemDns" = "Tun 系统 DNS";
 "TunSystemDnsTip" = "TUN 开启时临时写入系统 DNS 的占位地址，只用来让系统查询进入 TUN 被接管，实际解析仍由上面的 DNS 完成。需填公网 IPv4 且不在排除地址中，填错或冲突时自动改用 114 等备选地址，清空即恢复默认。1.1.1.1 / 8.8.8.8 / 9.9.9.9 等会被 macOS 自动升级为加密 DNS 绕过 TUN，不能使用。";
 "TunSystemDnsInvalid" = "这个地址不能用（需是公网 IPv4，且不能是 1.1.1.1、8.8.8.8 这类会自动升级加密的 DNS），实际会改用 114.114.114.114 等备选地址。";

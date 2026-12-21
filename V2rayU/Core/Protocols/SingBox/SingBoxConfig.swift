@@ -307,6 +307,7 @@ struct DNSConfig: Codable {
 struct DNSRule: Codable {
     var server: String?
     var domain: [String]?
+    var domain_suffix: [String]?
     var rule_set: [String]?
     var disable_cache: Bool?
     var action: String?
@@ -321,6 +322,7 @@ struct DNSRule: Codable {
     init(
         server: String? = nil,
         domain: [String]? = nil,
+        domain_suffix: [String]? = nil,
         rule_set: [String]? = nil,
         disable_cache: Bool? = nil,
         action: String? = nil,
@@ -334,6 +336,7 @@ struct DNSRule: Codable {
     ) {
         self.server = server
         self.domain = domain
+        self.domain_suffix = domain_suffix
         self.rule_set = rule_set
         self.disable_cache = disable_cache
         self.action = action
@@ -400,6 +403,12 @@ enum TunStack: String, Codable, CaseIterable {
 enum TunDefaultOutbound: String, CaseIterable {
     case proxy
     case direct
+}
+
+/// TUN 国内 DNS 的来源: 手动写死地址, 或跟随当前网络 DHCP 下发的 DNS (漫游/内网环境需要)。
+enum TunChinaDnsMode: String, CaseIterable {
+    case manual
+    case dhcp
 }
 
 // Route

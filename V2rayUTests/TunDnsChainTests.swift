@@ -148,6 +148,60 @@ import Testing
         }
     }
 
+    // MARK: - 国内 DNS 跟随 DHCP / 内网后缀
+
+    @Test("China DNS follows DHCP and user suffixes resolve via dhcp-dns")
+    func chinaDnsFollowsDhcp() throws {
+        testSingboxVersionOverride = "1.13.15"
+        defer { testSingboxVersionOverride = nil }
+        try withDefaults([.tunDnsChina, .tunDnsChinaMode, .tunDhcpDnsDomains]) {
+            UserDefaults.set(forKey: .tunDnsChina, value: "223.5.5.5")
+            UserDefaults.set(forKey: .tunDnsChinaMode, value: TunChinaDnsMode.dhcp.rawValue)
+            UserDefaults.set(forKey: .tunDhcpDnsDomains, value: " .internal, .corp\nexample.local ")
+
+            #expect(TunConfigHandler.dhcpDnsDomainSuffixes() == [".internal", ".corp", "example.local"])
+
+            let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(TunConfigHandler.buildTunConfig().utf8))
+            // 后缀规则指向 dhcp-dns, 且优先级高于 geosite-cn
+            let suffixIdx = try #require(config.dns.rules.firstIndex { $0.domain_suffix != nil })
+            #expect(config.dns.rules[suffixIdx].server == "dhcp-dns")
+            #expect(config.dns.rules[suffixIdx].domain_suffix == [".internal", ".corp", "example.local"])
+            // 1.12+ 内置 geosite 规则集, geosite:cn 会被转成 rule_set 引用
+            let cnIdx = try #require(config.dns.rules.firstIndex { $0.rule_set == ["geosite-cn"] })
+            #expect(suffixIdx < cnIdx)
+
+            let chinaServer = try #require(config.dns.servers.first { $0.tag == "local-dns" })
+            // 写当前网络 DHCP 下发的 DNS 字面地址; 读不到时回退手动地址
+            if let dhcp = CaptivePortal.dhcpDns() {
+                #expect(chinaServer.type == "udp")
+                #expect(chinaServer.server == dhcp)
+                #expect(chinaServer.interface == nil)
+                // DHCP 下发的 DNS 在路由层面绕过 TUN（route_exclude 里统一规范化成 /32）
+                #expect(TunConfigHandler.mergedRouteExcludeAddresses(userConfigured: []).contains("\(dhcp)/32"))
+            } else {
+                #expect(chinaServer.type == "udp")
+                #expect(chinaServer.server == "223.5.5.5")
+            }
+        }
+    }
+
+    @Test("Manual China DNS stays a literal address and no suffix rule by default")
+    func manualChinaDnsUnchanged() throws {
+        testSingboxVersionOverride = "1.13.15"
+        defer { testSingboxVersionOverride = nil }
+        try withDefaults([.tunDnsChina, .tunDnsChinaMode, .tunDhcpDnsDomains]) {
+            UserDefaults.set(forKey: .tunDnsChina, value: "223.5.5.5")
+            UserDefaults.set(forKey: .tunDnsChinaMode, value: TunChinaDnsMode.manual.rawValue)
+            UserDefaults.del(forKey: .tunDhcpDnsDomains)
+
+            let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(TunConfigHandler.buildTunConfig().utf8))
+            let chinaServer = try #require(config.dns.servers.first { $0.tag == "local-dns" })
+            #expect(chinaServer.type == "udp")
+            #expect(chinaServer.server == "223.5.5.5")
+            #expect(!config.dns.rules.contains { $0.domain_suffix != nil })
+        }
+    }
+
     // MARK: - xray behind TUN
 
     private func xrayConfig(tunChainMode: Bool) throws -> [String: Any] {

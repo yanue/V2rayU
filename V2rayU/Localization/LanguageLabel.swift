@@ -128,6 +128,15 @@ enum LanguageLabel: String, CaseIterable {
     case TunRemoteDns
     case TunRemoteDnsTip
     case TunChinaDns
+    case TunChinaDnsPlaceholder
+    case TunChinaDnsAddress
+    case TunChinaDnsModeManual
+    case TunChinaDnsModeDhcp
+    case TunChinaDnsModeTip
+    case TunChinaDnsDhcpCurrent
+    case TunChinaDnsDhcpNone
+    case TunDhcpDnsDomains
+    case TunDhcpDnsDomainsTip
     case TunSystemDns
     case TunSystemDnsTip
     case TunSystemDnsInvalid

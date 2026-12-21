@@ -110,6 +110,10 @@ extension UserDefaults {
         case tunDnsRemote
         // tun china dns server
         case tunDnsChina
+        // tun 国内 DNS 来源 (manual=用 tunDnsChina, dhcp=跟随当前网络 DHCP 下发的 DNS)
+        case tunDnsChinaMode
+        // 强制走 dhcp-dns 的域名后缀列表(换行/逗号分隔), 用于内网域名
+        case tunDhcpDnsDomains
         // TUN 期间写入系统 DNS 的占位地址, 默认 114.114.114.114, 清空即恢复默认 (见 TunConfigHandler.systemDnsAddress)
         case tunDnsSystemPlaceholder
         // TUN 期间本程序写入的系统 DNS 值, 及写入前用户的原始 DNS(空格分隔, 空=DHCP)。
