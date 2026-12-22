@@ -34,6 +34,16 @@ struct TunView: View {
     @State private var pendingProcessRoute: ProcessRoute = .direct
     private let labelWidth: CGFloat = 150
 
+    /// 当前网络 DHCP 下发的 DNS 与网卡, 用于 dhcp 模式下确认跟随结果
+    private var dhcpChinaDnsDisplay: String {
+        let interface = TunConfigHandler.physicalDefaultInterface()
+        guard let dhcpDns = CaptivePortal.dhcpDns(interface: interface) else {
+            return String(localized: .TunChinaDnsDhcpNone)
+        }
+        guard let interface else { return dhcpDns }
+        return "\(dhcpDns) (\(interface))"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -269,11 +279,62 @@ struct TunView: View {
                         .padding(.leading, labelWidth + 7)
                 }
 
-                HStack {
-                    getTextLabel(label: .TunChinaDns, labelWidth: labelWidth)
-                    TextField(String(localized: .TunChinaDns), text: $settings.tunDnsChina)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        getTextLabel(label: .TunChinaDns, labelWidth: labelWidth)
+                        Picker("", selection: $settings.tunDnsChinaMode) {
+                            Text(String(localized: .TunChinaDnsModeManual)).tag(TunChinaDnsMode.manual)
+                            Text(String(localized: .TunChinaDnsModeDhcp)).tag(TunChinaDnsMode.dhcp)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 220, alignment: .leading)
                         .padding(.leading, 7)
+                        Spacer()
+                    }
+                    if settings.tunDnsChinaMode == .dhcp {
+                        // 显示当前网络实际下发的 DNS, 让用户确认跟随到了哪个地址（优先用它）
+                        HStack {
+                            getTextLabel(label: .TunChinaDnsDhcpCurrent, labelWidth: labelWidth)
+                            Text(dhcpChinaDnsDisplay)
+                                .foregroundColor(.secondary)
+                                .padding(.leading, 7)
+                            Spacer()
+                        }
+                    }
+                    // 两种模式都露出手动地址: dhcp 模式读不到下发 DNS 时会回退到它
+                    HStack {
+                        getTextLabel(label: .TunChinaDnsAddress, labelWidth: labelWidth)
+                        TextField(String(localized: .TunChinaDnsPlaceholder), text: $settings.tunDnsChina)
+                            .textFieldStyle(RoundedBorderTextFieldStyle())
+                            .padding(.leading, 7)
+                        Spacer()
+                    }
+                    Label(String(localized: .TunChinaDnsModeTip), systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, labelWidth + 7)
+                }
+
+                HStack(alignment: .top) {
+                    getTextLabel(label: .TunDhcpDnsDomains, labelWidth: labelWidth)
+                    VStack(alignment: .leading, spacing: 4) {
+                        TextEditor(text: $settings.tunDhcpDnsDomains)
+                            .font(.system(.body, design: .monospaced))
+                            .frame(minHeight: 64, maxHeight: 80)
+                            .padding(4)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color(nsColor: .separatorColor))
+                            }
+                        // 多行输入没有占位提示, 用示例文案说明格式
+                        Text(String(localized: .TunDhcpDnsDomainsTip))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.leading, 7)
                     Spacer()
                 }
 
