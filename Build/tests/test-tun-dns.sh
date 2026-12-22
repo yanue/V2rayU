@@ -90,6 +90,38 @@ precondition(dns("A")?[servers] as? [String] == ["192.0.2.1"])
 precondition(dns("B")?[servers] == nil && dns("B")?["SearchDomains"] as? [String] == ["legacy.test"])
 precondition(dns("C") == nil)
 
+let manual = ["A": ["Interface": wifi, "DNS": [servers: ["8.8.8.8"]]]]
+precondition(SCPreferencesSetValue(prefs, kSCPrefNetworkServices, manual as CFDictionary))
+func persist(_ store: SCPreferences) -> Bool {
+    if geteuid() == 0 { return SCPreferencesCommitChanges(store) }
+    let keys = SCPreferencesCopyKeyList(store) as? [String] ?? []
+    let values = Dictionary(uniqueKeysWithValues: keys.map { ($0, SCPreferencesGetValue(store, $0 as CFString)!) })
+    return (values as NSDictionary).write(toFile: CommandLine.arguments[1], atomically: true)
+}
+precondition(persist(prefs))
+precondition(!V2rayUTool.planTunDns(in: prefs, address: nil, legacy: nil)!.changed)
+let write = V2rayUTool.planTunDns(in: prefs, address: "192.0.2.53", legacy: nil)!
+precondition(!V2rayUTool.commitTunDns(write, in: prefs, commit: { _ in false }, apply: { _ in fatalError() }))
+precondition(dns("A")?[servers] as? [String] == ["8.8.8.8"])
+precondition(SCPreferencesGetValue(prefs, journalKey) == nil)
+precondition(!V2rayUTool.commitTunDns(write, in: prefs, commit: persist, apply: { _ in false }))
+let reopened = SCPreferencesCreate(nil, "Reopen" as CFString, CommandLine.arguments[1] as CFString)!
+let repeatWrite = V2rayUTool.planTunDns(in: reopened, address: "192.0.2.53", legacy: nil)!
+var commits = 0
+precondition(V2rayUTool.commitTunDns(repeatWrite, in: reopened, commit: { store in
+    commits += 1
+    return persist(store)
+}, apply: { _ in true }))
+precondition(commits == 1)
+let restore = V2rayUTool.planTunDns(in: reopened, address: nil, legacy: nil)!
+precondition(!V2rayUTool.commitTunDns(restore, in: reopened, commit: persist, apply: { _ in false }))
+let retry = V2rayUTool.planTunDns(in: reopened, address: nil, legacy: nil)!
+precondition(retry.changed && retry.actions.isEmpty)
+precondition(V2rayUTool.commitTunDns(retry, in: reopened, commit: persist, apply: { _ in true }))
+SCPreferencesSynchronize(prefs)
+precondition(dns("A")?[servers] as? [String] == ["8.8.8.8"])
+precondition(SCPreferencesGetValue(prefs, journalKey) == nil)
+
 print("test-tun-dns: all assertions passed")
 SWIFT
 

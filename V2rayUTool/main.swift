@@ -10,7 +10,7 @@ import Cocoa
 import SystemConfiguration
 
 var authRef: AuthorizationRef?
-let _version = "4.1.0"
+let _version = "4.1.1"
 
 class V2rayUTool: NSObject {
     static let usage = "Usage: \n V2rayUTool -mode <global|manual|pac|off> -pac <url> -http-port <port> -sock-port <port> \n V2rayUTool -tun-dns-set <ip> \n V2rayUTool -tun-dns-reset [legacy-ip] \n V2rayUTool -dns-setup <ip> \n V2rayUTool -dns-restore <ip1> [ip2] ... \n V2rayUTool -dns-clear \n V2rayUTool version"
@@ -172,42 +172,22 @@ class V2rayUTool: NSObject {
         guard let plan = planTunDns(in: prefs, address: address, legacy: legacy) else { return false }
         if !plan.changed { return true }
 
-        // 占位地址已存在于部分服务上（例如上次异常退出残留）时，先临时移除 ServerAddresses 并提交，
-        // 让 mDNSResponder 感知配置变化以清空可能被污染的缓存，再应用最终计划。
-        if let address,
-           let services = SCPreferencesGetValue(prefs, kSCPrefNetworkServices) as? [String: NSDictionary] {
-            let records = SCPreferencesGetValue(prefs, tunDnsJournal) as? [String: [String: Any]] ?? [:]
-            let servers = kSCPropNetDNSServerAddresses as String
-            var flushTargets: [(String, [String: Any], Bool)] = []
-            for (id, service) in services {
-                let record = records[id]
-                let hardware = service.value(forKeyPath: "Interface.Hardware") as? String ?? ""
-                guard record != nil || ["AirPort", "Wi-Fi", "Ethernet"].contains(hardware) else { continue }
-                let existing = service["DNS"] as? [String: Any]
-                if let current = existing?[servers] as? [String], current == [address] {
-                    var cleared = existing ?? [:]
-                    cleared.removeValue(forKey: servers)
-                    flushTargets.append((id, cleared, record?["hadDNS"] as? Bool ?? (existing != nil)))
-                }
-            }
-            if !flushTargets.isEmpty {
-                for (id, cleared, keepEmptyDict) in flushTargets {
-                    let dnsPath = "/\(kSCPrefNetworkServices)/\(id)/\(kSCEntNetDNS)" as CFString
-                    if cleared.isEmpty && !keepEmptyDict {
-                        guard SCPreferencesPathRemoveValue(prefs, dnsPath) else { return false }
-                    } else {
-                        guard SCPreferencesPathSetValue(prefs, dnsPath, cleared as CFDictionary) else { return false }
-                    }
-                }
-                guard SCPreferencesCommitChanges(prefs) && SCPreferencesApplyChanges(prefs) else { return false }
-                SCPreferencesSynchronize(prefs)
-            }
-        }
+        return commitTunDns(plan, in: prefs)
+    }
 
-        guard applyTunDnsPlan(plan, in: prefs) else { return false }
-        let ok = SCPreferencesCommitChanges(prefs) && SCPreferencesApplyChanges(prefs)
-        SCPreferencesSynchronize(prefs)
-        return ok
+    static func commitTunDns(_ plan: TunDnsPlan, in prefs: SCPreferences,
+                             commit: (SCPreferences) -> Bool = SCPreferencesCommitChanges,
+                             apply: (SCPreferences) -> Bool = SCPreferencesApplyChanges) -> Bool {
+        defer { SCPreferencesSynchronize(prefs) }
+        guard applyTunDnsPlan(plan, in: prefs), commit(prefs) else { return false }
+        guard apply(prefs) else {
+            if plan.hadJournal && plan.nextJournal.isEmpty {
+                _ = SCPreferencesSetValue(prefs, tunDnsJournal, [:] as CFDictionary)
+                _ = commit(prefs)
+            }
+            return false
+        }
+        return true
     }
 
     static func planTunDns(in prefs: SCPreferences, address: String?, legacy: String?) -> TunDnsPlan? {
@@ -260,10 +240,11 @@ class V2rayUTool: NSObject {
             }
         }
 
-        if nextJournal.isEmpty && !records.isEmpty {
+        let hadJournal = SCPreferencesGetValue(prefs, tunDnsJournal) != nil
+        if nextJournal.isEmpty && hadJournal {
             changed = true
         }
-        return TunDnsPlan(actions: actions, nextJournal: nextJournal, hadJournal: !records.isEmpty, changed: changed)
+        return TunDnsPlan(actions: actions, nextJournal: nextJournal, hadJournal: hadJournal, changed: changed)
     }
 
     static func applyTunDnsPlan(_ plan: TunDnsPlan, in prefs: SCPreferences) -> Bool {
