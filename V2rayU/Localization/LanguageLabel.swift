@@ -567,6 +567,12 @@ enum LanguageLabel: String, CaseIterable {
     case TunInvalidConfiguration
     case TunRecoveryExhausted
     case TunRecovering
+    case DiagPhysicalRoute
+    case DiagDnsOK
+    case DiagDnsTimeout
+    case DiagDnsNegative
+    case DiagNoRoute
+    case DiagDnsError
     case TunHelperExitedStopped
     case CaptivePortalTunPaused
     case CaptivePortalTunResumed

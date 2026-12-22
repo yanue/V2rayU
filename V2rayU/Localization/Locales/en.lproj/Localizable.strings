@@ -923,6 +923,12 @@ To enable Tun mode: Click the V2rayU icon in the menu bar -> Select Tun mode, or
 "TunDhcpUnavailable" = "DHCP DNS unavailable. Queries for the specified suffixes are refused.";
 "TunInvalidConfiguration" = "TUN configuration check failed. Open Diagnostics for details.";
 "TunRecoveryExhausted" = "TUN recovery limit reached. Proxy stopped. Open Diagnostics for details.";
+"DiagPhysicalRoute" = "Physical interface: %@";
+"DiagDnsOK" = "System DNS resolved (possibly cached)";
+"DiagDnsTimeout" = "System DNS lookup timed out";
+"DiagDnsNegative" = "System DNS returned no address";
+"DiagNoRoute" = "No physical route detected";
+"DiagDnsError" = "System DNS lookup failed";
 "TunChinaDnsDhcpNone" = "Not available (will fall back to manual)";
 "TunDhcpDnsDomains" = "Suffixes using DHCP DNS";
 "TunDhcpDnsDomainsTip" = "Listed domain suffixes are always resolved with the current network's DHCP DNS, with higher priority than the China DNS. Useful for intranet domains only internal DNS can resolve. One per line or comma separated, e.g. .internal, .corp, example.local.";

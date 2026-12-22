@@ -923,6 +923,12 @@
 "TunDhcpUnavailable" = "未取得 DHCP DNS，已拒絕解析指定後綴的域名。";
 "TunInvalidConfiguration" = "TUN 設定檢查失敗，請開啟診斷查看詳情。";
 "TunRecoveryExhausted" = "TUN 自動恢復已達上限，代理已停止。請開啟診斷查看詳情。";
+"DiagPhysicalRoute" = "實體出口：%@";
+"DiagDnsOK" = "系統 DNS 解析成功（可能命中快取）";
+"DiagDnsTimeout" = "系統 DNS 解析逾時";
+"DiagDnsNegative" = "系統 DNS 回傳無可用位址";
+"DiagNoRoute" = "未偵測到實體出口路由";
+"DiagDnsError" = "系統 DNS 解析失敗";
 "TunChinaDnsDhcpNone" = "未取到（將回退到手動地址）";
 "TunDhcpDnsDomains" = "強制走 DHCP DNS 的後綴";
 "TunDhcpDnsDomainsTip" = "列出的域名後綴永遠用當前網絡 DHCP 下發的 DNS 解析，優先級高於國內 DNS，適合只有內部 DNS 能解析的內網域名。一行一個或用逗號分隔，如 .internal、.corp、example.local。";

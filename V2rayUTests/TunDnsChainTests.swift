@@ -250,6 +250,13 @@ import Testing
         #expect(await CaptivePortal.shouldPause { Issue.record("Unexpected login probe"); return true } == false)
     }
 
+    @Test func dnsDiagnostics() {
+        #expect(DiagnosticsViewModel.dnsStatus(code: 0, systemError: 0) == .DiagDnsOK)
+        #expect(DiagnosticsViewModel.dnsStatus(code: EAI_NONAME, systemError: 0) == .DiagDnsNegative)
+        #expect(DiagnosticsViewModel.dnsStatus(code: EAI_SYSTEM, systemError: ETIMEDOUT) == .DiagDnsTimeout)
+        #expect(DiagnosticsViewModel.dnsStatus(code: EAI_SYSTEM, systemError: ENETUNREACH) == .DiagNoRoute)
+        #expect(DiagnosticsViewModel.dnsStatus(code: EAI_AGAIN, systemError: 0) == .DiagDnsError)
+    }
 
     // MARK: - xray behind TUN
 

@@ -924,6 +924,12 @@
 "TunDhcpUnavailable" = "未获取到 DHCP DNS，已拒绝解析指定后缀的域名。";
 "TunInvalidConfiguration" = "TUN 配置校验失败，请打开诊断查看详情。";
 "TunRecoveryExhausted" = "TUN 自动恢复已达上限，代理已停止。请打开诊断查看详情。";
+"DiagPhysicalRoute" = "物理出口：%@";
+"DiagDnsOK" = "系统 DNS 解析成功（可能命中缓存）";
+"DiagDnsTimeout" = "系统 DNS 解析超时";
+"DiagDnsNegative" = "系统 DNS 返回无可用地址";
+"DiagNoRoute" = "未检测到物理出口路由";
+"DiagDnsError" = "系统 DNS 解析失败";
 "TunChinaDnsDhcpNone" = "未取到（将回退到手动地址）";
 "TunDhcpDnsDomains" = "强制走 DHCP DNS 的后缀";
 "TunDhcpDnsDomainsTip" = "列出的域名后缀永远用当前网络 DHCP 下发的 DNS 解析，优先级高于国内 DNS，适合只有内部 DNS 能解析的内网域名。一行一个或用逗号分隔，如 .internal、.corp、example.local。";

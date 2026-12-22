@@ -328,7 +328,7 @@ final class DiagnosticsViewModel: ObservableObject {
             shell(launchPath: "/bin/bash", arguments: ["-c", "\(v2rayUTool) version"])
         }
         if let version = toolVersion {
-            if version.contains("Usage:") || version.compare("4.1.0", options: .numeric) == .orderedAscending {
+            if version.contains("Usage:") || version.compare("4.1.1", options: .numeric) == .orderedAscending {
                 details.append("✗ \(String(localized: .DiagSubVersionTooOld))")
                 return .fail(.v2rayUTool, subtitle: details.joined(separator: "\n"),
                              problem: String(localized: .DiagToolVersionOld), action: .fixTool)
@@ -749,6 +749,34 @@ final class DiagnosticsViewModel: ObservableObject {
                      problem: msg, action: .restartCore)
     }
 
+    nonisolated static func dnsStatus(code: Int32, systemError: Int32) -> LanguageLabel {
+        switch code {
+        case 0: return .DiagDnsOK
+        case EAI_NONAME, EAI_NODATA: return .DiagDnsNegative
+        case EAI_SYSTEM where systemError == ENETUNREACH || systemError == EHOSTUNREACH: return .DiagNoRoute
+        case EAI_SYSTEM where systemError == ETIMEDOUT: return .DiagDnsTimeout
+        default: return .DiagDnsError
+        }
+    }
+
+    nonisolated private static func systemDnsCheck() async -> LanguageLabel {
+        let (results, continuation) = AsyncStream<LanguageLabel>.makeStream()
+        DispatchQueue.global(qos: .utility).async {
+            var addresses: UnsafeMutablePointer<addrinfo>?
+            let code = getaddrinfo("www.apple.com", nil, nil, &addresses)
+            let status = dnsStatus(code: code, systemError: errno)
+            if let addresses { freeaddrinfo(addresses) }
+            continuation.yield(status)
+            continuation.finish()
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+            continuation.yield(.DiagDnsTimeout)
+            continuation.finish()
+        }
+        for await result in results { return result }
+        return .DiagDnsError
+    }
+
     private func checkTunRuntime() async -> CheckResult {
         guard appState.runMode == .tun, appState.v2rayTurnOn else {
             return .pass(.tunRuntime, String(localized: .DiagTunNotActive))
@@ -796,12 +824,24 @@ final class DiagnosticsViewModel: ObservableObject {
             problems.append(msg)
         }
 
+        if let network = PhysicalNetwork.current() {
+            details.append(String(format: String(localized: .DiagPhysicalRoute), network.interface))
+            let status = await Self.systemDnsCheck()
+            let message = String(localized: status)
+            details.append(message)
+            if status != .DiagDnsOK { problems.append(message) }
+        } else {
+            let message = String(localized: .DiagNoRoute)
+            details.append(message)
+            problems.append(message)
+        }
+
         guard problems.isEmpty else {
             return .fail(.tunRuntime, subtitle: details.joined(separator: "\n"),
                          problem: problems.joined(separator: "\n"), action: .restartCore)
         }
 
-        return .pass(.tunRuntime, String(format: String(localized: .DiagTunRuntimeOK), state.tunRouteInterface ?? "utun"))
+        return .pass(.tunRuntime, details.joined(separator: "\n"))
     }
 
     // MARK: ── Network Checks ──
