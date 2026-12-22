@@ -9,12 +9,52 @@
 
 import Foundation
 import Network
+import SystemConfiguration
+
+struct PhysicalNetwork: Equatable, Sendable {
+    let service: String
+    let interface: String
+    let addresses: [String]
+    let gateway: String
+    let dhcpDns: String?
+
+    static let global = "State:/Network/Global/IPv4"
+    static let pattern = "State:/Network/Service/[^/]+/(IPv4|DHCP)"
+
+    static func current() -> PhysicalNetwork? {
+        guard let values = SCDynamicStoreCopyMultiple(nil, [global] as CFArray, [pattern] as CFArray) as? [String: [String: Any]] else { return nil }
+        return snapshot(values)
+    }
+
+    static func snapshot(_ values: [String: [String: Any]]) -> PhysicalNetwork? {
+        let primary = values[global]?["PrimaryService"] as? String
+        var candidates = [PhysicalNetwork]()
+        for (key, fields) in values where key.hasSuffix("/IPv4") && key.hasPrefix("State:/Network/Service/") {
+            guard let name = fields["InterfaceName"] as? String, name.hasPrefix("en") || name.hasPrefix("bridge"),
+                  let addresses = fields["Addresses"] as? [String], !addresses.isEmpty,
+                  let router = fields["Router"] as? String, !router.isEmpty else { continue }
+            let service = String(key.split(separator: "/")[3])
+            let data = values["State:/Network/Service/\(service)/DHCP"]?["Option_6"] as? Data
+            let dns = data.flatMap { bytes in
+                bytes.count >= 4 ? bytes.prefix(4).map(String.init).joined(separator: ".") : nil
+            }
+            let network = PhysicalNetwork(service: service, interface: name, addresses: addresses.sorted(), gateway: router, dhcpDns: dns)
+            if service == primary { return network }
+            candidates.append(network)
+        }
+        return candidates.count == 1 ? candidates.first : nil
+    }
+}
 
 actor NetworkMonitor {
     static let shared = NetworkMonitor()
 
     private var monitor: NWPathMonitor?
     private var started = false
+    private var store: SCDynamicStore?
+    private var baseline: PhysicalNetwork?
+    private var pendingPathChange = false
+    private var recovered = false
 
     // 基线: 用于判断"是否真的发生了变化", 避免首次/抖动误触发
     private var hasBaseline = false
@@ -31,19 +71,32 @@ actor NetworkMonitor {
         guard !started else { return }
         started = true
 
+        let queue = DispatchQueue(label: "net.yanue.V2rayU.networkMonitor")
+        store = SCDynamicStoreCreate(nil, "V2rayU" as CFString, { _, _, _ in
+            Task { await NetworkMonitor.shared.serviceChanged() }
+        }, nil)
+        if let store {
+            SCDynamicStoreSetNotificationKeys(store, [PhysicalNetwork.global] as CFArray, [PhysicalNetwork.pattern] as CFArray)
+            SCDynamicStoreSetDispatchQueue(store, queue)
+        }
         let m = NWPathMonitor()
         monitor = m
         m.pathUpdateHandler = { [weak self] path in
             // pathUpdateHandler 在专用队列回调, 转入 actor 串行处理
             Task { await self?.handlePath(path) }
         }
-        m.start(queue: DispatchQueue(label: "net.yanue.V2rayU.networkMonitor"))
+        m.start(queue: queue)
         logger.info("NetworkMonitor started")
     }
 
     func stop() {
         debounceTask?.cancel()
         debounceTask = nil
+        if let store { SCDynamicStoreSetDispatchQueue(store, nil) }
+        store = nil
+        baseline = nil
+        recovered = false
+        pendingPathChange = false
         monitor?.cancel()
         monitor = nil
         started = false
@@ -53,8 +106,10 @@ actor NetworkMonitor {
         lastInterfaceKey = ""
     }
 
-    private func handlePath(_ path: NWPath) {
+    private func handlePath(_ path: NWPath) async {
+        guard started else { return }
         if path.status != .satisfied {
+            debounceTask?.cancel()
             // 网络中断中: 记录状态, 等待恢复后再处理
             wasSatisfied = false
             if !hasBaseline { startedOffline = true }
@@ -66,42 +121,52 @@ actor NetworkMonitor {
         // 首次建立基线, 不触发重建(避免启动即重启); 但启动时离线、此刻首次就绪时需重建一次
         if !hasBaseline {
             hasBaseline = true
+            baseline = PhysicalNetwork.current()
             lastInterfaceKey = key
             wasSatisfied = true
             if startedOffline {
                 startedOffline = false
+                recovered = true
+                pendingPathChange = true
                 logger.info("NetworkMonitor: network became ready after offline start, schedule rebuild probe")
                 scheduleRebuild()
             }
             return
         }
 
-        // 触发条件:
-        //  1) 可用接口集合变化(如 Wi-Fi <-> 有线切换)
-        //  2) 从"不可用"恢复到"可用"(如切换 Wi-Fi 热点: en0 先 down 再 up)
-        //  3) 其他 satisfied 路径更新：同一 Wi-Fi 网卡(en0)切换 SSID/网关时，availableInterfaces
-        //     可能不变，但默认路由已经变化。这里也去抖后交给 V2rayLaunch 做运行模式与时间窗口判断。
-        let interfaceChanged = key != lastInterfaceKey
-        let recovered = !wasSatisfied
-
+        pendingPathChange = pendingPathChange || !wasSatisfied || key != lastInterfaceKey
+        let cameBack = !wasSatisfied
         lastInterfaceKey = key
         wasSatisfied = true
+        if cameBack, !(await V2rayLaunch.shared.isBusy) { recovered = true }
+        scheduleRebuild()
+    }
 
-        guard interfaceChanged || recovered else {
-            logger.info("NetworkMonitor: path update ignored (no meaningful change)")
-            return
-        }
-
-        logger.info("NetworkMonitor: path update (interfaceChanged=\(interfaceChanged), recovered=\(recovered)), schedule rebuild probe")
+    private func serviceChanged() {
+        guard started, hasBaseline, wasSatisfied else { return }
         scheduleRebuild()
     }
 
     private func scheduleRebuild() {
         debounceTask?.cancel()
         debounceTask = Task {
-            // 去抖: 等待网络切换的多次抖动平息
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            if Task.isCancelled { return }
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, wasSatisfied else { return }
+            var network = PhysicalNetwork.current()
+            if network == nil || (baseline?.dhcpDns != nil && network?.dhcpDns == nil) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, wasSatisfied else { return }
+                network = PhysicalNetwork.current()
+            }
+            let tun = await MainActor.run { AppState.shared.runMode == .tun }
+            let pending = await TunHandler.shared.waitingForNetwork
+            guard !Task.isCancelled else { return }
+            let changed = tun ? (pending || recovered || network != baseline) : pendingPathChange
+            baseline = network
+            recovered = false
+            pendingPathChange = false
+            guard changed else { return }
+            debounceTask = nil
             await TunHandler.shared.rebuildAfterNetworkChange(reason: "network change")
         }
     }

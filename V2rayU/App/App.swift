@@ -74,6 +74,9 @@ struct V2rayUApp: App {
 
 /// AppDelegate - 应用
 class AppDelegate: NSObject, NSApplicationDelegate {
+    private var isTestHost: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil
+    }
     private var isTerminating = false
     /// 启动流程没走完前收到的 URL 先攒着 (数据库 / 菜单还没就绪)
     private var launchCompleted = false
@@ -90,6 +93,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
+        guard !isTestHost else { return }
         logger.info("Application did finish launching.")
         FirebaseCore.FirebaseApp.configure()
         AppCenter.start(withAppSecret: "d52dd1a1-7a3a-4143-b159-a30434f87713", services:[
@@ -108,7 +112,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             await AppInstaller.shared.checkInstall()
             // 上次异常退出可能残留 TUN 期间设置的系统 DNS, 恢复为用户原始 DNS（后台执行, 不阻塞主线程）
             await Task.detached {
-                V2rayLaunch.migrateLegacyTunDns()
                 V2rayLaunch.restoreTunDns()
             }.value
             // 初始化睡眠管理器
@@ -140,6 +143,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
      }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isTestHost { return .terminateNow }
         logger.info("applicationShouldTerminate")
 
         guard !isTerminating else {

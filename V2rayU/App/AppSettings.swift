@@ -93,6 +93,7 @@ final class AppSettings: ObservableObject {
     @Published var tunDefaultOutbound: TunDefaultOutbound = UserDefaults.getEnum(forKey: .tunDefaultOutbound, type: TunDefaultOutbound.self, defaultValue: .proxy)
     @Published var tunLogLevel: V2rayLogLevel = UserDefaults.getEnum(forKey: .tunLogLevel, type: V2rayLogLevel.self, defaultValue: .warning)
     @Published var tunEnableIPv6: Bool = UserDefaults.getBool(forKey: .tunEnableIPv6, default: false)
+    @Published var tunAutoPauseForLogin = CaptivePortal.autoPause
     @Published var tunShowIPv6Reminder: Bool = UserDefaults.getBool(forKey: .tunShowIPv6Reminder, default: true)
 
     init() {
@@ -198,6 +199,7 @@ final class AppSettings: ObservableObject {
         tunDefaultOutbound = UserDefaults.getEnum(forKey: .tunDefaultOutbound, type: TunDefaultOutbound.self, defaultValue: .proxy)
         tunLogLevel = UserDefaults.getEnum(forKey: .tunLogLevel, type: V2rayLogLevel.self, defaultValue: .warning)
         tunEnableIPv6 = UserDefaults.getBool(forKey: .tunEnableIPv6, default: false)
+        tunAutoPauseForLogin = CaptivePortal.autoPause
         tunShowIPv6Reminder = UserDefaults.getBool(forKey: .tunShowIPv6Reminder, default: true)
     }
 
@@ -289,6 +291,7 @@ final class AppSettings: ObservableObject {
         UserDefaults.set(forKey: .tunDefaultOutbound, value: tunDefaultOutbound.rawValue)
         UserDefaults.set(forKey: .tunLogLevel, value: tunLogLevel.rawValue)
         UserDefaults.setBool(forKey: .tunEnableIPv6, value: tunEnableIPv6)
+        UserDefaults.setBool(forKey: .tunAutoPauseForLogin, value: tunAutoPauseForLogin)
         UserDefaults.setBool(forKey: .tunShowIPv6Reminder, value: tunShowIPv6Reminder)
     }
 
@@ -353,6 +356,8 @@ final class AppSettings: ObservableObject {
             Task {
               await V2rayLaunch.shared.restart()
             }
+        } else if old.tunAutoPauseForLogin && !tunAutoPauseForLogin {
+            Task { await V2rayLaunch.shared.autoPauseDisabled() }
         }
         if needRestartHttpServer {
             Task {

@@ -265,7 +265,10 @@ class V2rayConfigHandler {
     var tunChainMode = false // 运行在 sing-box TUN 之后（TUN → socks → xray），见 applyTunChainOptions
 
     // Initialization
-    init(enableTun: Bool = false, tunChainMode: Bool = false) {
+    private let bindInterface: String?
+
+    init(enableTun: Bool = false, tunChainMode: Bool = false, bindInterface: String? = nil) {
+        self.bindInterface = bindInterface
         self.enableMux = UserDefaults.getBool(forKey: .enableMux)
         self.enableUdp = UserDefaults.getBool(forKey: .enableUdp)
         self.enableSniffing = UserDefaults.getBool(forKey: .enableSniffing)
@@ -436,7 +439,6 @@ class V2rayConfigHandler {
                 self.v2ray.dns = dns
             }
         }
-        let bindInterface = TunConfigHandler.physicalDefaultInterface()
         let proxyStrategy = xrayProxyDomainStrategy()
         for outbound in self.v2ray.outbounds ?? [] {
             switch outbound.protocol {
@@ -460,7 +462,7 @@ class V2rayConfigHandler {
                 outbound.streamSettings = stream
             }
         }
-        logger.info("applyTunChainOptions: interface=\(bindInterface ?? "nil"), domainStrategy=\(proxyStrategy)")
+        logger.info("applyTunChainOptions: interface=\(self.bindInterface ?? "nil"), domainStrategy=\(proxyStrategy)")
     }
 
     /// UseIPv4v6 自 Xray v1.8.6 起支持（IPv6-only 服务器可回退 IPv6），更早版本用 UseIPv4。

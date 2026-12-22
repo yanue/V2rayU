@@ -36,12 +36,10 @@ struct TunView: View {
 
     /// 当前网络 DHCP 下发的 DNS 与网卡, 用于 dhcp 模式下确认跟随结果
     private var dhcpChinaDnsDisplay: String {
-        let interface = TunConfigHandler.physicalDefaultInterface()
-        guard let dhcpDns = CaptivePortal.dhcpDns(interface: interface) else {
+        guard let network = PhysicalNetwork.current(), let dns = network.dhcpDns else {
             return String(localized: .TunChinaDnsDhcpNone)
         }
-        guard let interface else { return dhcpDns }
-        return "\(dhcpDns) (\(interface))"
+        return "\(dns) (\(network.interface))"
     }
 
     var body: some View {
@@ -86,6 +84,19 @@ struct TunView: View {
                     .labelsHidden()
                     .frame(width: 220, alignment: .leading)
                     .padding(.leading, 7)
+                    Spacer()
+                }
+
+                HStack {
+                    Spacer().frame(width: labelWidth)
+                    Toggle(isOn: $settings.tunAutoPauseForLogin) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(localized: .TunAutoPauseForLogin))
+                            Text(String(localized: .TunAutoPauseForLoginTip))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
                     Spacer()
                 }
 

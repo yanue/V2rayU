@@ -42,6 +42,7 @@ final class AppState: ObservableObject {
     @Published var runningServer: ProfileEntity? = nil
     /// 上次启动 / 重载核心失败 (节点异常等): 核心关着也要露出诊断入口
     @Published var lastStartFailed = false
+    @Published var tunRecovering = false
 
     @Published var latency = 0.0
     @Published var directUpSpeed = 0.0

@@ -561,6 +561,12 @@ enum LanguageLabel: String, CaseIterable {
     case LocalProxyPortNotReady
     case SocksPortNotReadyForTun
     case TunServiceStartFailed
+    case TunAutoPauseForLogin
+    case TunAutoPauseForLoginTip
+    case TunDhcpUnavailable
+    case TunInvalidConfiguration
+    case TunRecoveryExhausted
+    case TunRecovering
     case TunHelperExitedStopped
     case CaptivePortalTunPaused
     case CaptivePortalTunResumed

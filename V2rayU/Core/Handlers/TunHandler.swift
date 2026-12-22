@@ -5,20 +5,53 @@ actor TunHandler {
     static let shared = TunHandler()
 
     let tunHelperDaemon = "yanue.v2rayu.tun-helper"
-    private var rebuildInProgress = false
-    private var lastRebuildAt: Date?
-    private let minRebuildInterval: TimeInterval = 8
-    /// 被去抖/并发跳过的网络变化不能直接丢弃: xray 出站绑定了物理网卡名（TUN 模式）,
-    /// 丢弃会导致一直绑在已失效的旧网卡上。改为延后补做一次。
-    private var deferredRebuild: Task<Void, Never>?
-    private var rebuildRequestedDuringRun = false
+    struct RecoveryBudget {
+        private var attempts: [Date] = []
+        private var failures = 0
+
+        mutating func delay(at now: Date) -> TimeInterval? {
+            attempts.removeAll { now.timeIntervalSince($0) >= 120 }
+            failures = min(failures, attempts.count)
+            guard failures < 3 else { return nil }
+            guard let last = attempts.last else { return 0 }
+            let interval = failures > 1 ? 16.0 : 8.0
+            let cooldown = attempts.count >= 3 ? 120 - now.timeIntervalSince(attempts[0]) : 0
+            return max(0, cooldown, interval - now.timeIntervalSince(last))
+        }
+
+        mutating func record(at now: Date, failed: Bool) {
+            attempts.append(now)
+            failures = failed ? failures + 1 : 0
+        }
+    }
+
+    struct RecoveryActions: Sendable {
+        var wait: @Sendable () async -> Bool = { await TunHandler.waitForNetworkReady() }
+        var sleep: @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+        var rebuild: @Sendable (Int, Bool, Bool) async -> V2rayLaunch.RecoveryResult = {
+            await V2rayLaunch.shared.rebuildTun(session: $0, reloadXray: $1, wake: $2)
+        }
+        var stop: @Sendable (Int, Bool) async -> Void = {
+            await V2rayLaunch.shared.endRecovery(session: $0, configuration: $1)
+        }
+    }
+
+    private let actions: RecoveryActions
+    private var wakePending = false
+    private var budget = RecoveryBudget()
+    private var session = 0
+    private var recoveryTask: Task<Void, Never>?
+    private var networkChanged = false
+    private(set) var waitingForNetwork = false
+    private var sleeping = false
+    private var lastCoreRestart: Date?
+    private var deferredCoreRestart: Task<Void, Never>?
+    private(set) var activeNetwork: PhysicalNetwork?
 
     /// tun-helper 存活检测: LaunchDaemon 为 KeepAlive=false, 意外退出后无人拉起,
     /// 表现为 UI 显示 TUN 运行而流量不再走代理。仅在 start 成功后到 stop 之间运行。
     private var watchdogTask: Task<Void, Never>?
     private let watchdogInterval: TimeInterval = 5
-    /// 短时间内反复退出视为无法恢复, 停止重试并关闭代理, 避免无限重启
-    private var recoveryTimes: [Date] = []
     /// 代理核心 SOCKS 端口连续不可达的检测次数。需连续 2 次（≥5s）才判定退出,
     /// 避免切换服务器等主动重启核心的几秒内误判。
     private var coreUnreachableTicks = 0
@@ -27,22 +60,38 @@ actor TunHandler {
     /// 每隔若干次存活检测做一次网页登录检测（约 60s）: 发现登录过期等情况时暂停 TUN
     private var captiveTick = 0
     private let captiveCheckEveryTicks = 12
-    private let maxRecoveries = 3
-    private let recoveryWindow: TimeInterval = 120
+
+    init(actions: RecoveryActions = RecoveryActions()) {
+        self.actions = actions
+    }
 
     // MARK: - Start
 
-    func start() async -> Bool {
+    enum StartResult { case started, invalidConfig, unavailable }
+
+    func start(plan: TunConfigHandler.DnsPlan) async -> StartResult {
         await stop()
         do {
-            let jsonText = TunConfigHandler.buildTunConfig()
+            let jsonText = TunConfigHandler.buildTunConfig(plan: plan)
             try jsonText.write(to: URL(fileURLWithPath: TunConfigFilePath), atomically: true, encoding: .utf8)
             logger.info("create tun config ok, path: \(TunConfigFilePath)")
         } catch {
-            logger.error("Failed to write tun JSON file: \(error)")
-            return false
+            logger.error("TUN config write failed")
+            return .unavailable
         }
-        return await startDaemon()
+        guard await startDaemon() else {
+            do {
+                _ = try runCommand(at: getCoreFile(mode: .SingBox), with: ["check", "-c", TunConfigFilePath])
+            } catch CommandExecutionError.executionFailed {
+                logger.error("TUN configuration check failed")
+                return .invalidConfig
+            } catch {
+                logger.warning("TUN configuration check unavailable")
+            }
+            return .unavailable
+        }
+        activeNetwork = plan.network
+        return .started
     }
 
     private func startDaemon() async -> Bool {
@@ -66,7 +115,6 @@ actor TunHandler {
             return false
         }
         logger.info("startTunHelper: process confirmed running")
-        startWatchdog()
         return true
     }
 
@@ -75,6 +123,7 @@ actor TunHandler {
     func stop() async {
         // 主动停止（模式切换/睡眠/重建/退出）前先停检测, 避免误判为意外退出
         stopWatchdog()
+        activeNetwork = nil
         guard isDaemonRunning() else {
             logger.info("stopTunHelper: not running, skip")
             return
@@ -156,7 +205,7 @@ actor TunHandler {
 
     // MARK: - Watchdog
 
-    private func startWatchdog() {
+    func startWatchdog() {
         coreUnreachableTicks = 0
         captiveTick = 0
         watchdogTask?.cancel()
@@ -178,26 +227,39 @@ actor TunHandler {
     }
 
     /// 检测任务仍是当前这一轮, 且没有重建在进行
-    private func isCurrentWatchdog(_ generation: Int) -> Bool {
-        generation == watchdogGeneration && watchdogTask != nil && !rebuildInProgress
+    func isCurrentWatchdog(_ generation: Int) -> Bool {
+        generation == watchdogGeneration && watchdogTask != nil && recoveryTask == nil
     }
 
-    private func resetRecoveryHistory() {
-        recoveryTimes = []
+    func resetRecovery(sleep: Bool = false) {
+        session += 1
+        sleeping = sleep
+        wakePending = sleep
+        recoveryTask?.cancel()
+        recoveryTask = nil
+        deferredCoreRestart?.cancel()
+        deferredCoreRestart = nil
+        lastCoreRestart = nil
+        waitingForNetwork = false
+        budget = RecoveryBudget()
+        networkChanged = false
+    }
+
+    func isCurrent(_ expected: Int) -> Bool {
+        expected == session && !sleeping
     }
 
     /// 检查 tun-helper 与代理核心是否存活。
     /// 核心退出后 TUN 仍在, 但流量转给不存在的 SOCKS 端口, 同样表现为全部断网。
-    /// 返回 true 表示检测到意外退出并已触发恢复（检测循环随之结束, 恢复成功后由 start 重新开启）
     private func checkHealth(generation: Int) async -> Bool {
         guard isCurrentWatchdog(generation) else { return false }
         captiveTick += 1
         if captiveTick >= captiveCheckEveryTicks, isDaemonRunning() {
             captiveTick = 0
-            if await CaptivePortal.loginRequired(), isCurrentWatchdog(generation) {
-                watchdogTask = nil
-                Task.detached { await V2rayLaunch.shared.pauseTunForCaptivePortal() }
-                return true
+            let expected = session
+            if await CaptivePortal.shouldPause(), isCurrent(expected), isCurrentWatchdog(generation) {
+                Task { await V2rayLaunch.shared.pauseTunForCaptivePortal(session: expected, watchdog: generation) }
+                return false
             }
         }
         let what: String
@@ -208,6 +270,7 @@ actor TunHandler {
                 return false
             }
             let coreAlive = await TCPConnectivity.canConnect(host: "127.0.0.1", port: getEffectiveSocksProxyPort(), timeout: 1)
+            guard isCurrentWatchdog(generation) else { return false }
             coreUnreachableTicks = coreAlive ? 0 : coreUnreachableTicks + 1
             guard coreUnreachableTicks >= 2, isCurrentWatchdog(generation), !(await V2rayLaunch.shared.isBusy) else { return false }
             what = "proxy core"
@@ -218,176 +281,121 @@ actor TunHandler {
             what = "tun-helper"
         }
         let (turnOn, mode) = await MainActor.run { (AppState.shared.v2rayTurnOn, AppState.shared.runMode) }
+        guard isCurrentWatchdog(generation) else { return false }
         guard turnOn, mode == .tun else {
             stopWatchdog()
             return true
         }
 
-        watchdogTask = nil
-        let now = Date()
-        recoveryTimes = recoveryTimes.filter { now.timeIntervalSince($0) < recoveryWindow } + [now]
-        let attempt = recoveryTimes.count
-        // 恢复放到独立任务: 恢复过程会 stop() 本检测任务, 若在被取消的任务里执行, 其中的 sleep 会立即返回
-        Task.detached { [maxRecoveries, recoveryWindow] in
-            if attempt > maxRecoveries {
-                logger.error("\(what) exited \(attempt) times within \(Int(recoveryWindow))s, giving up and stopping")
-                await TunHandler.shared.resetRecoveryHistory()
-                await V2rayLaunch.shared.stop()
-                let msg = await MainActor.run { String(localized: .TunHelperExitedStopped) }
-                makeToast(message: msg, displayDuration: 6)
-                return
-            }
-            logger.warning("\(what) exited unexpectedly, recovering (attempt \(attempt)/\(maxRecoveries))")
-            // 网络未变化, 不需要重新生成 xray 配置; 核心已退出时 rebuildTun 会自动完整重启
-            let ok = await V2rayLaunch.shared.rebuildTun(reloadXray: false)
-            logger.info("\(what) recovery done: \(ok)")
-            if !ok {
-                // 重建失败（TUN 未起来）: 重新开启检测, 下次检测会再次尝试, 直至超过次数上限后停止
-                await TunHandler.shared.restartWatchdogAfterFailedRecovery()
-            }
-        }
-        return true
+        requestRecovery(reason: what)
+        return false
     }
-
-    private func restartWatchdogAfterFailedRecovery() {
-        startWatchdog()
-    }
-
-    // MARK: - Network Recovery
 
     func rebuildAfterNetworkChange(reason: String) async {
-        if rebuildInProgress {
-            logger.info("rebuildAfterNetworkChange: rebuild in progress, will rebuild again afterwards (\(reason))")
-            rebuildRequestedDuringRun = true
-            return
-        }
-        if let lastRebuildAt = lastRebuildAt, Date().timeIntervalSince(lastRebuildAt) < minRebuildInterval {
-            let delay = minRebuildInterval - Date().timeIntervalSince(lastRebuildAt)
-            logger.info("rebuildAfterNetworkChange: too soon after previous rebuild, deferred \(Int(delay.rounded(.up)))s (\(reason))")
-            deferRebuild(after: delay, reason: reason)
-            return
-        }
-        deferredRebuild?.cancel()
-        deferredRebuild = nil
-
-        let (turnOn, mode) = await MainActor.run { (AppState.shared.v2rayTurnOn, AppState.shared.runMode) }
-        guard turnOn else {
-            logger.info("rebuildAfterNetworkChange skip: not running (\(reason))")
-            return
-        }
-
-        rebuildInProgress = true
-        rebuildRequestedDuringRun = false
-        defer {
-            rebuildInProgress = false
-            if rebuildRequestedDuringRun {
-                rebuildRequestedDuringRun = false
-                deferRebuild(after: minRebuildInterval, reason: "network changed during rebuild")
-            }
-        }
-
-        logger.info("rebuildAfterNetworkChange: \(reason), stopping stale TUN before waiting for network...")
-        await stop()
-
-        logger.info("rebuildAfterNetworkChange: \(reason), waiting for network...")
-        let ready = await waitForNetworkReady()
-        if !ready {
-            logger.info("rebuildAfterNetworkChange: network not ready, proceeding with restart anyway (\(reason))")
-        }
-
+        let expected = session
+        let (on, mode) = await MainActor.run { (AppState.shared.v2rayTurnOn, AppState.shared.runMode) }
+        guard on, isCurrent(expected) else { return }
         if mode == .tun {
-            // TUN 模式：重建 TUN（若核心已死会自动 fallback 到完整重启）
-            logger.info("rebuildAfterNetworkChange: rebuilding TUN (\(reason))")
-            let ok = await V2rayLaunch.shared.rebuildTun()
-            if !ok {
-                logger.warning("rebuildAfterNetworkChange: TUN rebuild failed (\(reason))")
-                let msg = await MainActor.run { String(localized: .TunServiceStartFailed) }
-                makeToast(message: msg, displayDuration: 4)
-            }
+            requestRecovery(reason: reason, network: true)
         } else {
-            let turnOnNow = await MainActor.run { AppState.shared.v2rayTurnOn }
-            guard turnOnNow else {
-                logger.info("rebuildAfterNetworkChange skip: v2rayTurnOn became false (\(reason))")
+            guard deferredCoreRestart == nil else { return }
+            deferredCoreRestart = Task {
+                defer { if session == expected { deferredCoreRestart = nil } }
+                if let lastCoreRestart {
+                    let delay = 8 - Date().timeIntervalSince(lastCoreRestart)
+                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                }
+                guard isCurrent(expected), !Task.isCancelled else { return }
+                guard await Self.waitForNetworkReady(), isCurrent(expected), !Task.isCancelled else { return }
+                lastCoreRestart = Date()
+                await V2rayLaunch.shared.restartAfterPathChange(session: expected, mode: mode)
+            }
+        }
+    }
+
+    func wake() {
+        guard sleeping else { return }
+        sleeping = false
+        requestRecovery(reason: "wake", network: true)
+    }
+
+    @discardableResult
+    func requestRecovery(reason: String, network: Bool = false) -> Task<Void, Never>? {
+        guard !sleeping, network || !waitingForNetwork else { return nil }
+        waitingForNetwork = false
+        networkChanged = networkChanged || network
+        if let recoveryTask { return recoveryTask }
+        let expected = session
+        recoveryTask = Task { await recover(session: expected, reason: reason) }
+        return recoveryTask
+    }
+
+    private func recover(session expected: Int, reason: String) async {
+        defer { if session == expected { recoveryTask = nil } }
+        while isCurrent(expected), !Task.isCancelled {
+            guard let delay = budget.delay(at: Date()) else {
+                await actions.stop(expected, false)
                 return
             }
-            // 非 TUN 模式：核心的 TCP 连接会因网卡切换而断开，需重启核心重建连接
-            logger.info("rebuildAfterNetworkChange: restarting core for non-TUN mode (\(reason))")
-            await V2rayLaunch.shared.restart()
-        }
-        lastRebuildAt = Date()
-
-        // 重建后刷新 UI 状态
-        await MainActor.run {
-            if AppState.shared.runningCombination.isEmpty,
-               let running = ProfileStore.shared.getRunning() {
-                AppState.shared.runningServer = running
+            if delay > 0 {
+                logger.info("TUN session=\(expected) retryIn=\(delay)s")
+                await actions.sleep(delay)
             }
-            AppMenuManager.shared.refreshAllMenus()
-        }
-        // 重新 ping 更新延迟显示
-        await LatencyTestRunner.shared.runAll()
-    }
-
-    private func deferRebuild(after delay: TimeInterval, reason: String) {
-        deferredRebuild?.cancel()
-        deferredRebuild = Task {
-            try? await Task.sleep(nanoseconds: UInt64(max(delay, 0.5) * 1_000_000_000))
-            if Task.isCancelled { return }
-            await self.runDeferredRebuild(reason: reason)
-        }
-    }
-
-    /// 先清掉自身引用再进入重建: rebuildAfterNetworkChange 会取消 deferredRebuild,
-    /// 若仍指向当前任务会把自己取消, 之后所有 sleep 立即返回, 等待循环空转。
-    private func runDeferredRebuild(reason: String) async {
-        deferredRebuild = nil
-        await rebuildAfterNetworkChange(reason: "deferred: \(reason)")
-    }
-
-    // MARK: - Network Readiness
-
-    private func currentDefaultRoute() -> (gateway: String?, interface: String?) {
-        do {
-            let output = try runCommand(at: "/sbin/route", with: ["-n", "get", "default"])
-            var gateway: String?
-            var interface: String?
-            for line in output.components(separatedBy: .newlines) {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.hasPrefix("gateway:") {
-                    gateway = trimmed.replacingOccurrences(of: "gateway:", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-                } else if trimmed.hasPrefix("interface:") {
-                    interface = trimmed.replacingOccurrences(of: "interface:", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isCurrent(expected), !Task.isCancelled else { return }
+            let pendingReload = networkChanged
+            networkChanged = false
+            let ready = await actions.wait()
+            guard isCurrent(expected), !Task.isCancelled else { return }
+            let pid = daemonPID() ?? 0
+            logger.info("TUN session=\(expected) trigger=\(reason) ready=\(ready) pid=\(pid)")
+            guard ready else {
+                if networkChanged { continue }
+                waitingForNetwork = true
+                return
+            }
+            let reload = pendingReload || networkChanged
+            networkChanged = false
+            let outcome = await actions.rebuild(expected, reload, wakePending)
+            guard isCurrent(expected) else { return }
+            logger.info("TUN session=\(expected) outcome=\(String(describing: outcome))")
+            switch outcome {
+            case .cancelled: return
+            case .captive:
+                wakePending = false
+                budget.record(at: Date(), failed: false)
+                return
+            case .configuration:
+                await actions.stop(expected, true)
+                return
+            case .temporary:
+                budget.record(at: Date(), failed: true)
+                networkChanged = networkChanged || reload
+            case .started:
+                wakePending = false
+                budget.record(at: Date(), failed: false)
+                if !networkChanged || PhysicalNetwork.current() == activeNetwork {
+                    networkChanged = false
+                    return
                 }
             }
-            return (gateway, interface)
-        } catch {
-            logger.info("currentDefaultRoute failed: \(error)")
-            return (nil, nil)
         }
     }
 
-    private func hasPhysicalDefaultRoute() -> Bool {
-        let route = currentDefaultRoute()
-        guard let interface = route.interface, !interface.isEmpty else { return false }
-        if interface.hasPrefix("utun") || interface == "lo0" || interface.hasPrefix("lo") {
-            logger.info("physical route not ready: default interface=\(interface), gateway=\(route.gateway ?? "")")
-            return false
+    private static func hasPhysicalPath(_ path: NWPath) -> Bool {
+        path.status == .satisfied && path.availableInterfaces.contains {
+            $0.type != .loopback && !$0.name.hasPrefix("utun")
         }
-        logger.info("physical route ready: interface=\(interface), gateway=\(route.gateway ?? "")")
-        return true
     }
 
-    func waitForNetworkReady(timeout: TimeInterval = 15) async -> Bool {
-        // 两个阶段共用同一截止时间（最长 timeout, 而非 2×timeout）
-        let deadline = Date().addingTimeInterval(timeout)
+    private static func waitForNetworkReady(timeout: TimeInterval = 15) async -> Bool {
+        let monitor = NWPathMonitor()
+        defer { monitor.cancel() }
         let ready = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            let monitor = NWPathMonitor()
             let flag = ResumeFlag()
             monitor.pathUpdateHandler = { path in
-                if path.status == .satisfied {
+                if Self.hasPhysicalPath(path) {
                     Task {
                         await flag.tryResumeBool(cont, result: true)
-                        monitor.cancel()
                     }
                 }
             }
@@ -395,19 +403,12 @@ actor TunHandler {
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
                 Task {
                     await flag.tryResumeBool(cont, result: false)
-                    monitor.cancel()
                 }
             }
         }
         guard ready else { return false }
 
-        while Date() < deadline {
-            if hasPhysicalDefaultRoute() {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                return hasPhysicalDefaultRoute()
-            }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-        }
-        return false
+        try? await Task.sleep(for: .seconds(1.5))
+        return !Task.isCancelled && hasPhysicalPath(monitor.currentPath)
     }
 }

@@ -88,7 +88,9 @@ import Testing
 
     @Test("Xray chain under TUN: only the entry hop binds interface")
     func xrayChainTun() throws {
-        let config = try parse(V2rayConfigHandler(enableTun: false, tunChainMode: true).toJSON(combination: resolved(mode: .chain, coreType: .XrayCore)))
+        let config = try parse(CoreConfigHandler().toJSON(combination: resolved(mode: .chain, coreType: .XrayCore), tunMode: true, bindInterface: "en7"))
+        let entryStream = try #require(outbound(config, tag: entryTag)?["streamSettings"] as? [String: Any])
+        #expect((entryStream["sockopt"] as? [String: Any])?["interface"] as? String == "en7")
         let exitSockopt = ((outbound(config, tag: exitTag)?["streamSettings"] as? [String: Any])?["sockopt"] as? [String: Any]) ?? [:]
         #expect(exitSockopt["interface"] == nil)
         #expect(exitSockopt["domainStrategy"] == nil)

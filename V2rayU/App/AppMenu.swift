@@ -236,6 +236,9 @@ final class AppMenuManager: NSObject, NSMenuDelegate {
         }
         let onOff = AppState.shared.v2rayTurnOn ? String(localized: .TurnCoreOff) : String(localized: .TurnCoreOn)
         guard AppState.shared.v2rayTurnOn else { return onOff }
+        if AppState.shared.runMode == .tun && AppState.shared.tunRecovering {
+            return "\(onOff) · \(String(localized: .TunRecovering))"
+        }
 
         let coreName: String
         if !AppState.shared.runningCombination.isEmpty,

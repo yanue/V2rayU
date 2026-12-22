@@ -605,6 +605,7 @@
 "LocalProxyPortNotReady" = "本地代理端口未就绪，核心可能启动失败或端口被占用";
 "SocksPortNotReadyForTun" = "SOCKS 端口未就绪，未启动 TUN 服务";
 "TunServiceStartFailed" = "无法启动 TUN 服务";
+"TunRecovering" = "正在恢复 TUN…";
 "TunHelperExitedStopped" = "TUN 服务反复异常退出且无法恢复，已停止代理";
 "CaptivePortalTunPaused" = "当前 Wi-Fi 需要网页登录，TUN 已暂停，登录成功后自动恢复";
 "CaptivePortalTunResumed" = "Wi-Fi 已登录，TUN 已恢复";
@@ -917,7 +918,12 @@
 "TunChinaDnsModeManual" = "手动指定";
 "TunChinaDnsModeDhcp" = "跟随网络（DHCP）";
 "TunChinaDnsModeTip" = "跟随网络（DHCP）使用当前网络下发的 DNS，漫游切换网络无需修改设置。取不到当前网络 DNS 时回退到下面的国内 DNS 服务器。";
-"TunChinaDnsDhcpCurrent" = "当前 DNS";
+"TunChinaDnsDhcpCurrent" = "当前探测到的 DHCP DNS";
+"TunAutoPauseForLogin" = "网页登录认证时自动暂停 TUN";
+"TunAutoPauseForLoginTip" = "关闭后可能需要手动暂停 TUN 才能登录，不能阻止所有直连。";
+"TunDhcpUnavailable" = "未获取到 DHCP DNS，已拒绝解析指定后缀的域名。";
+"TunInvalidConfiguration" = "TUN 配置校验失败，请打开诊断查看详情。";
+"TunRecoveryExhausted" = "TUN 自动恢复已达上限，代理已停止。请打开诊断查看详情。";
 "TunChinaDnsDhcpNone" = "未取到（将回退到手动地址）";
 "TunDhcpDnsDomains" = "强制走 DHCP DNS 的后缀";
 "TunDhcpDnsDomainsTip" = "列出的域名后缀永远用当前网络 DHCP 下发的 DNS 解析，优先级高于国内 DNS，适合只有内部 DNS 能解析的内网域名。一行一个或用逗号分隔，如 .internal、.corp、example.local。";

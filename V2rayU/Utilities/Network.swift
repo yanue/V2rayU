@@ -501,31 +501,14 @@ enum CaptivePortal {
         "neverssl.com",
     ]
 
-    /// 当前物理网卡由 DHCP 下发的 DNS（如路由器 192.168.2.1）。不受系统 DNS 被改写影响。
-    /// 登录前公共 Wi-Fi 通常只放行这个 DNS。
-    static func dhcpDns(interface: String? = TunConfigHandler.physicalDefaultInterface()) -> String? {
-        guard let interface,
-              let output = try? runCommand(at: "/usr/sbin/ipconfig", with: ["getoption", interface, "domain_name_server"])
-        else { return nil }
-        let value = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        var addr = in_addr()
-        return value.withCString({ inet_pton(AF_INET, $0, &addr) }) == 1 ? value : nil
-    }
-
-    /// 与 macOS 相同的检测: 用 DHCP DNS 解析检测域名, 经物理网卡直接请求（不经 TUN/代理/系统 DNS）。
-    /// 返回内容为 Success 则可上网; 返回其他内容或被重定向说明需要登录。
-    static func probe() async -> Status {
-        await Task.detached { probeSync() }.value
-    }
-
-    private static func probeSync() -> Status {
+    private static func probeSync(network: PhysicalNetwork?) -> Status {
         let debugURL = UserDefaults.get(forKey: .debugCaptiveProbeURL)
         if !debugURL.isEmpty {
             let output = try? runCommand(at: "/usr/bin/curl", with: ["-s", "-m", "5", "--noproxy", "*", "-o", "-", "-w", "\n%{http_code}", debugURL])
             return output.map(classify(curlOutput:)) ?? .unknown
         }
-        guard let interface = TunConfigHandler.physicalDefaultInterface(),
-              let dns = dhcpDns(interface: interface) else { return .unknown }
+        guard let network, let dns = network.dhcpDns else { return .unknown }
+        let interface = network.interface
         guard let digOutput = try? runCommand(at: "/usr/bin/dig", with: ["+short", "+time=2", "+tries=1", "@\(dns)", probeHost, "A"]),
               let ip = digOutput.split(separator: "\n").map(String.init).first(where: { isIPv4($0) })
         else { return .unknown }
@@ -539,9 +522,27 @@ enum CaptivePortal {
 
     /// 是否需要暂停 TUN 等待网页登录: 检测页被拦截, 且经代理也无法访问外网。
     /// 后者排除误判（如透明代理改写了检测页但代理可用）: 真正的登录前网络里代理服务器同样连不上。
-    static func loginRequired() async -> Bool {
-        guard await probe() == .captive else { return false }
-        return !(await proxyReachesInternet())
+    static var autoPause: Bool { UserDefaults.getBool(forKey: .tunAutoPauseForLogin, default: true) }
+
+    static func shouldPause(network: PhysicalNetwork? = PhysicalNetwork.current(), waiting: Bool = false) async -> Bool {
+        await shouldPause {
+            let status = await Task.detached { probeSync(network: network) }.value
+            return await shouldPause(status: status, waiting: waiting, proxyOnline: proxyReachesInternet)
+        }
+    }
+
+    static func shouldPause(status: Status, waiting: Bool, proxyOnline: () async -> Bool) async -> Bool {
+        switch status {
+        case .online: return false
+        case .unknown: return waiting
+        case .captive: return !(await proxyOnline())
+        }
+    }
+
+    static func shouldPause(probe: () async -> Bool) async -> Bool {
+        guard autoPause else { return false }
+        let required = await probe()
+        return required && autoPause && !Task.isCancelled
     }
 
     /// 经本地 SOCKS（代理核心）访问外网检测地址

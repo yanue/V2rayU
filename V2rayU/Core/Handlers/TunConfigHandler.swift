@@ -90,11 +90,11 @@ enum TunConfigHandler {
     private static let nonRoutedRanges = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
                                           "172.16.0.0/12", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3"]
 
-    static func systemDnsAddress() -> String {
+    static func systemDnsAddress(dhcpDns: String? = PhysicalNetwork.current()?.dhcpDns) -> String {
         let bypassed = [
             UserDefaults.get(forKey: .tunDnsChina, defaultValue: defaultBootstrapDns),
             getDnsBootstrapSetting(),
-            CaptivePortal.dhcpDns() ?? "",
+            dhcpDns ?? "",
         ].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         // 只看字面 IP/CIDR，避免为选占位地址做域名解析
         let userExcluded = resolveRouteExcludeAddresses(from: UserDefaults.get(forKey: .tunRouteExcludeHosts), resolver: { _ in [] })
@@ -129,20 +129,6 @@ enum TunConfigHandler {
               String(parts[0]).withCString({ inet_pton(AF_INET, $0, &n) }) == 1 else { return false }
         let mask: UInt32 = prefix == 0 ? 0 : ~UInt32(0) << UInt32(32 - prefix)
         return UInt32(bigEndian: a.s_addr) & mask == UInt32(bigEndian: n.s_addr) & mask
-    }
-
-    /// 当前物理默认网卡（如 en0）。TUN 只安装分段路由、不替换 0/0，因此 TUN 运行时仍返回物理网卡。
-    /// 返回 nil 表示无可用物理默认路由。
-    static func physicalDefaultInterface() -> String? {
-        guard let output = try? runCommand(at: "/sbin/route", with: ["-n", "get", "default"]) else { return nil }
-        for line in output.components(separatedBy: .newlines) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.hasPrefix("interface:") else { continue }
-            let name = trimmed.replacingOccurrences(of: "interface:", with: "").trimmingCharacters(in: .whitespaces)
-            if name.isEmpty || name.hasPrefix("utun") || name.hasPrefix("lo") { return nil }
-            return name
-        }
-        return nil
     }
 
     // MARK: - Legacy default migration
@@ -518,16 +504,29 @@ enum TunConfigHandler {
             }
         }
 
-        // DHCP 下发的 DNS（dhcp-dns / dhcp 模式下的 local-dns 都用它）同样绕过 TUN:
-        // 查询由核心直接经物理网卡发出, 内网域名才不会被 TUN 的分流规则接管。
-        if let dhcpDns = CaptivePortal.dhcpDns() {
-            append(dhcpDns)
-        }
-
         return addresses
     }
 
-    static func buildTunConfig() -> String {
+    struct DnsPlan {
+        let network: PhysicalNetwork?
+        let placeholder: String
+        let china: String
+        let suffixes: [String]
+        let exclusions: [String]
+        var refusesSuffixes: Bool { network?.dhcpDns == nil && !suffixes.isEmpty }
+
+        init(network: PhysicalNetwork? = PhysicalNetwork.current()) {
+            self.network = network
+            placeholder = systemDnsAddress(dhcpDns: network?.dhcpDns)
+            let manual = UserDefaults.get(forKey: .tunDnsChina, defaultValue: defaultBootstrapDns)
+            china = tunChinaDnsMode() == .dhcp ? network?.dhcpDns ?? manual : manual
+            suffixes = dhcpDnsDomainSuffixes()
+            let hosts = UserDefaults.get(forKey: .tunRouteExcludeHosts)
+            exclusions = mergedRouteExcludeAddresses(userConfigured: resolveRouteExcludeAddresses(from: hosts))
+        }
+    }
+
+    static func buildTunConfig(plan: DnsPlan = DnsPlan()) -> String {
         var singbox = SingboxStruct()
 
         let tunLevel = UserDefaults.getEnum(forKey: .tunLogLevel, type: V2rayLogLevel.self, defaultValue: .warning)
@@ -552,9 +551,7 @@ enum TunConfigHandler {
         let tunStack = UserDefaults.getEnum(forKey: .tunStack, type: TunStack.self, defaultValue: .system)
         let tunDefaultOutbound = UserDefaults.getEnum(forKey: .tunDefaultOutbound, type: TunDefaultOutbound.self, defaultValue: .proxy)
         let tunStrictRoute = UserDefaults.getBool(forKey: .tunStrictRoute, default: true)
-        let tunRouteExcludeHosts = UserDefaults.get(forKey: .tunRouteExcludeHosts)
-        let userExcludeAddresses = resolveRouteExcludeAddresses(from: tunRouteExcludeHosts)
-        let routeExcludeAddresses = mergedRouteExcludeAddresses(userConfigured: userExcludeAddresses)
+        let routeExcludeAddresses = plan.exclusions
         // 默认值与设置界面(AppSettings)一致：默认关闭 (#1661)
         let tunEnableIPv6 = UserDefaults.getBool(forKey: .tunEnableIPv6, default: false)
         let useSniffRuleAction = SingboxVersionCheck.supportsSniffRuleAction()
@@ -616,94 +613,42 @@ enum TunConfigHandler {
         // 用户配置的域名后缀（tunDhcpDnsDomains）会生成一条 domain_suffix 规则指向 dhcp-dns,
         // 优先级高于 geosite:cn。
         let dnsStrategy = tunEnableIPv6 ? "prefer_ipv4" : "ipv4_only"
-        let dnsChinaManual = UserDefaults.get(forKey: .tunDnsChina, defaultValue: defaultBootstrapDns)
         let dnsRemote = TunConfigHandler.tunRemoteDns()
         let useNewDns = SingboxVersionCheck.supportsNewDnsFormat()
         let proxyDomains = TunConfigHandler.proxyServerDomains()
-        // 联网检测域名用 Wi-Fi 下发的 DNS 解析（公共 Wi-Fi 登录前通常只放行它）, 使系统能检测到需要网页登录
-        let dhcpDns = CaptivePortal.dhcpDns()
-        // 国内 DNS 跟随 DHCP: 直接写当前网络 DHCP 下发的 DNS 字面地址。
-        // 不用 sing-box 的 dhcp 类型 server —— 它会自己发 DHCP 报文去取 DNS 列表, 在过滤 DHCP 广播的
-        // 有线/办公网络里会 fetch DNS servers: context deadline exceeded, 所有国内域名解析失败。
-        // 换网时 NetworkMonitor 会重建 TUN 并重新读取, 因此漫游场景仍然自动跟随。
-        // 读不到 DHCP DNS（静态 IP / 无默认网卡）时回退手动地址。
-        let chinaDnsMode = TunConfigHandler.tunChinaDnsMode()
-        let useDhcpChinaDns = chinaDnsMode == .dhcp && dhcpDns != nil
-        let chinaDnsAddress = (chinaDnsMode == .dhcp ? dhcpDns : nil) ?? dnsChinaManual
-        let dhcpSuffixes = TunConfigHandler.dhcpDnsDomainSuffixes()
-        let dhcpServerAvailable = dhcpDns != nil
-
-        /// 国内/内网 DNS server: dhcp 模式用当前网络下发的地址, 否则用手动地址
-        func chinaDnsServer(tag: String) -> DNSServer {
-            useNewDns
-                ? DNSServer(tag: tag, type: "udp", server: chinaDnsAddress)
-                : DNSServer(tag: tag, address: "udp://\(chinaDnsAddress)")
+        func udpServer(_ tag: String, _ address: String) -> DNSServer {
+            useNewDns ? DNSServer(tag: tag, type: "udp", server: address)
+                      : DNSServer(tag: tag, detour: "direct", address: "udp://\(address)")
         }
-
-        /// 联网检测 / 用户后缀列表用的 server
-        func makeDhcpDnsServer() -> DNSServer? {
-            guard let dhcpDns else { return nil }
-            return useNewDns
-                ? DNSServer(tag: "dhcp-dns", type: "udp", server: dhcpDns)
-                : DNSServer(tag: "dhcp-dns", address: "udp://\(dhcpDns)")
-        }
-        let dhcpDnsServer = makeDhcpDnsServer()
-
+        var remote: DNSServer
         if useNewDns {
-            let isIP = isIPAddressLiteral(dnsRemote)
-            var remoteDns = DNSServer(tag: "remote-dns", type: "https", server: dnsRemote, path: "/dns-query", detour: "proxy")
-            if !isIP { remoteDns.domain_resolver = "local-dns" }
-            var dnsRules = [DNSRule]()
-            // DNS 规则按优先级从高到低排列（顺序匹配，第一条命中即停）：
-            // 1. 联网检测域名 → dhcp-dns：走当前网络 DNS, 直连
-            // 2. 用户指定的后缀 → dhcp-dns：内网域名走当前网络 DNS
-            // 3. 代理服务器域名 → local-dns：防死锁（即使被 hijack-dns 劫持也能直连解析）
-            // 4. geosite:cn → local-dns：国内域名直连，低延迟
-            // 5. localhost/local → local-dns：本地域名直连
-            // 6. final: remote-dns：其他域名走代理（海外域名）
-            if dhcpServerAvailable {
-                dnsRules.append(DNSRule(server: "dhcp-dns", domain: CaptivePortal.detectionDomains))
-            }
-            if dhcpServerAvailable, !dhcpSuffixes.isEmpty {
-                dnsRules.append(DNSRule(server: "dhcp-dns", domain_suffix: dhcpSuffixes))
-            }
-            if !proxyDomains.isEmpty {
-                dnsRules.append(DNSRule(server: "local-dns", domain: proxyDomains))
-            }
-            dnsRules.append(DNSRule(server: "local-dns", geosite: ["cn"], strategy: dnsStrategy))
-            dnsRules.append(DNSRule(server: "local-dns", domain: ["localhost", "local"]))
-            singbox.dns = DNSConfig(
-                servers: [remoteDns, chinaDnsServer(tag: "local-dns")] + (dhcpDnsServer.map { [$0] } ?? []),
-                rules: dnsRules,
-                final: "remote-dns",
-                independent_cache: true,
-                strategy: dnsStrategy
-            )
+            remote = DNSServer(tag: "remote-dns", type: "https", server: dnsRemote, path: "/dns-query", detour: "proxy")
+            if !isIPAddressLiteral(dnsRemote) { remote.domain_resolver = "local-dns" }
         } else {
-            let isIP = isIPAddressLiteral(dnsRemote)
-            let dohHost = dnsRemote.contains(":") ? "[\(dnsRemote)]" : dnsRemote
-            var remoteDns = DNSServer(tag: "remote-dns", detour: "proxy", address: "https://\(dohHost)/dns-query")
-            if !isIP { remoteDns.address_resolver = "local-dns" }
-            var dnsRules = [DNSRule]()
-            if dhcpServerAvailable {
-                dnsRules.append(DNSRule(server: "dhcp-dns", domain: CaptivePortal.detectionDomains))
-            }
-            if dhcpServerAvailable, !dhcpSuffixes.isEmpty {
-                dnsRules.append(DNSRule(server: "dhcp-dns", domain_suffix: dhcpSuffixes))
-            }
-            if !proxyDomains.isEmpty {
-                dnsRules.append(DNSRule(server: "local-dns", domain: proxyDomains))
-            }
-            dnsRules.append(DNSRule(server: "local-dns", geosite: ["cn"]))
-            dnsRules.append(DNSRule(server: "local-dns", domain: ["localhost", "local"]))
-            singbox.dns = DNSConfig(
-                servers: [remoteDns, chinaDnsServer(tag: "local-dns")] + (dhcpDnsServer.map { [$0] } ?? []),
-                rules: dnsRules,
-                final: "remote-dns",
-                independent_cache: true,
-                strategy: dnsStrategy
-            )
+            let host = dnsRemote.contains(":") ? "[\(dnsRemote)]" : dnsRemote
+            remote = DNSServer(tag: "remote-dns", detour: "proxy", address: "https://\(host)/dns-query")
+            if !isIPAddressLiteral(dnsRemote) { remote.address_resolver = "local-dns" }
         }
+        var servers = [remote, udpServer("local-dns", plan.china)]
+        var rules = [DNSRule]()
+        if let dhcp = plan.network?.dhcpDns {
+            servers.append(udpServer("dhcp-dns", dhcp))
+            rules.append(DNSRule(server: "dhcp-dns", domain: CaptivePortal.detectionDomains))
+            if !plan.suffixes.isEmpty {
+                rules.append(DNSRule(server: "dhcp-dns", domain_suffix: plan.suffixes))
+            }
+        } else if plan.refusesSuffixes {
+            if useNewDns {
+                rules.append(DNSRule(domain_suffix: plan.suffixes, action: "reject"))
+            } else {
+                servers.append(DNSServer(tag: "no-dhcp", address: "rcode://refused"))
+                rules.append(DNSRule(server: "no-dhcp", domain_suffix: plan.suffixes))
+            }
+        }
+        if !proxyDomains.isEmpty { rules.append(DNSRule(server: "local-dns", domain: proxyDomains)) }
+        rules.append(DNSRule(server: "local-dns", geosite: ["cn"], strategy: useNewDns ? dnsStrategy : nil))
+        rules.append(DNSRule(server: "local-dns", domain: ["localhost", "local"]))
+        singbox.dns = DNSConfig(servers: servers, rules: rules, final: "remote-dns", independent_cache: true, strategy: dnsStrategy)
 
         // MARK: - Route 规则(这里主要针对tun)
         //

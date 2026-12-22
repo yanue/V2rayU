@@ -146,7 +146,7 @@ actor V2rayLaunch {
     /// TUN 守护进程确实未起来时, 用非阻塞 Toast 告知（不再像旧版那样弹窗 + 整体回滚）。
     /// 仅用于用户主动发起的 TUN 拉起, 自动重建(rebuildTun)失败不打扰。
     private func notifyTunFailed() async {
-        let msg = await localized(.TunServiceStartFailed)
+        let msg = await localized(tunFailure ?? .TunServiceStartFailed)
         makeToast(message: msg, displayDuration: 4)
     }
 
@@ -161,6 +161,7 @@ actor V2rayLaunch {
             logger.info("start skipped: already running")
             return true
         }
+        await TunHandler.shared.resetRecovery()
         let ok = await startAll()
         await recordStartResult(ok)
         return ok
@@ -168,27 +169,43 @@ actor V2rayLaunch {
 
     /// 启动结果记到 AppState, 菜单据此决定诊断入口是否露出
     private func recordStartResult(_ ok: Bool) async {
-        await MainActor.run { AppState.shared.lastStartFailed = !ok }
+        await MainActor.run {
+            AppState.shared.lastStartFailed = !ok
+            if AppState.shared.tunRecovering {
+                AppState.shared.tunRecovering = false
+                AppMenuManager.shared.refreshBasicMenus()
+            }
+        }
     }
 
     /// 完整停止: 系统代理 + TUN + 核心。
     func stop() async {
         await lock(); defer { unlock() }
+        await TunHandler.shared.resetRecovery()
         await stopAll()
         await recordStartResult(true)
     }
 
     /// 睡眠前停止 TUN（daemon + 恢复 DNS）。与 start/stop/restart 共用串行锁,
-    /// 避免唤醒时 restart() 与 DNS 恢复操作交错; 唤醒后由 restart() 重建。
+    /// 避免与 DNS 恢复操作交错。
     func stopTunForSleep() async {
         await lock(); defer { unlock() }
+        guard await wantsTun() else { return }
+        await TunHandler.shared.resetRecovery(sleep: true)
         await stopTun()
+    }
+
+    func wakeTun() async {
+        await lock(); defer { unlock() }
+        guard await wantsTun() else { return }
+        await TunHandler.shared.wake()
     }
 
     /// 完整重启（先全停后全启）。供端口/核心二进制等"影响全部"的设置变更使用。
     @discardableResult
     func restart() async -> Bool {
         await lock(); defer { unlock() }
+        await TunHandler.shared.resetRecovery()
         await stopAll()
         let ok = await startAll()
         await recordStartResult(ok)
@@ -201,12 +218,16 @@ actor V2rayLaunch {
     @discardableResult
     func reloadCore() async -> Bool {
         await lock(); defer { unlock() }
-        if !running {
+        await TunHandler.shared.resetRecovery()
+        let needsTun = await wantsTun() && captiveWaitTask == nil
+        let hasDaemon = needsTun ? await TunHandler.shared.isRunning : true
+        if !running || !hasDaemon {
             let ok = await startAll()
             await recordStartResult(ok)
             return ok
         }
-        guard await prepareAndStartCore() != nil else {
+        let tunMode = await MainActor.run { AppState.shared.runMode == .tun }
+        guard await prepareAndStartCore(tunMode: tunMode, network: tunMode ? PhysicalNetwork.current() : nil) != nil else {
             // 核心重载失败: 回到安全的全停状态
             await stopAll()
             await recordStartResult(false)
@@ -236,6 +257,7 @@ actor V2rayLaunch {
     @discardableResult
     func applyMode(from oldMode: RunMode) async -> Bool {
         await lock(); defer { unlock() }
+        await TunHandler.shared.resetRecovery()
         guard running else {
             // 未运行: 无可应用; 由调用方决定是否 start()
             return true
@@ -248,14 +270,16 @@ actor V2rayLaunch {
         let reloadXray = (newMode == .tun) != (oldMode == .tun) && lastCore == .XrayCore
 
         if oldMode == .tun && newMode != .tun {
+            await MainActor.run { AppState.shared.tunRecovering = false }
             await stopTun()
         }
-        if reloadXray, await prepareAndStartCore(tunMode: newMode == .tun) == nil {
+        let network = newMode == .tun ? PhysicalNetwork.current() : nil
+        if reloadXray, await prepareAndStartCore(tunMode: newMode == .tun, network: network) == nil {
             logger.warning("applyMode: core reload failed, restoring \(oldMode.rawValue)")
             return await restoreMode(oldMode, reloadXray: reloadXray)
         }
         if newMode == .tun && oldMode != .tun {
-            switch await startTunWhenBackendReady() {
+            switch await startTunWhenBackendReady(network: network) {
             case .started:
                 break
             case .backendUnavailable:
@@ -278,12 +302,13 @@ actor V2rayLaunch {
     /// 模式切换失败后按旧模式恢复（核心配置 + TUN + 系统代理）, 恒返回 false 供调用方回退 UI。
     /// 旧模式也无法恢复时整体停止, 避免 UI 显示运行而实际不可用（调用方据 isRunning 同步开关状态）。
     private func restoreMode(_ oldMode: RunMode, reloadXray: Bool) async -> Bool {
-        if reloadXray, await prepareAndStartCore(tunMode: oldMode == .tun) == nil {
+        let network = oldMode == .tun ? PhysicalNetwork.current() : nil
+        if reloadXray, await prepareAndStartCore(tunMode: oldMode == .tun, network: network) == nil {
             logger.warning("restoreMode: core restore failed, stopping all")
             await stopAll()
             return false
         }
-        if oldMode == .tun, await startTunWhenBackendReady() != .started {
+        if oldMode == .tun, await startTunWhenBackendReady(network: network) != .started {
             logger.warning("restoreMode: TUN restore failed, stopping all")
             await stopAll()
             return false
@@ -292,40 +317,60 @@ actor V2rayLaunch {
         return false
     }
 
-    /// 只重建 TUN（停 TUN → 重写 tun.json → 起 TUN → 重设 DNS）, 不重启核心。
-    /// 适用于网络变化 / 系统唤醒后恢复。仅在 tun 模式且运行中时生效。
-    /// 若检测到代理核心已死亡（长时间睡眠后可能被系统回收）, 自动 fallback 到完整重启。
-    /// - Parameter reloadXray: xray 是否按当前物理网卡重新生成配置并重启。
-    ///   网络变化后需要（绑定的网卡可能已变）; tun-helper 意外退出的恢复不需要。
-    @discardableResult
-    func rebuildTun(reloadXray: Bool = true) async -> Bool {
+    enum RecoveryResult: Equatable { case started, captive, cancelled, temporary, configuration }
+    private var tunFailure: LanguageLabel?
+
+    private func wantsTun() async -> Bool {
+        guard running else { return false }
+        return await MainActor.run { AppState.shared.runMode == .tun && AppState.shared.v2rayTurnOn }
+    }
+
+    func restartAfterPathChange(session: Int, mode: RunMode) async {
         await lock(); defer { unlock() }
-        guard running else {
-            logger.info("rebuildTun skip: not running")
-            return false
-        }
-        let mode = await MainActor.run { AppState.shared.runMode }
-        guard mode == .tun else {
-            logger.info("rebuildTun skip: mode=\(mode.rawValue)")
-            return false
-        }
-        // 代理核心进程可能在长时间睡眠后被系统回收, 检查 SOCKS 端口是否可达
-        let socksPort = getEffectiveSocksProxyPort()
-        let coreAlive = await TCPConnectivity.canConnect(host: "127.0.0.1", port: socksPort, timeout: 1)
-        if !coreAlive {
-            logger.warning("rebuildTun: proxy core dead (SOCKS port \(socksPort) unreachable), falling back to full restart")
-            await stopTun()
-            return await startAll()
+        guard running, await TunHandler.shared.isCurrent(session),
+              await MainActor.run(body: { AppState.shared.runMode == mode && AppState.shared.v2rayTurnOn }) else { return }
+        await stopAll()
+        await recordStartResult(await startAll())
+    }
+
+    func rebuildTun(session: Int, reloadXray: Bool, wake: Bool) async -> RecoveryResult {
+        await lock(); defer { unlock() }
+        guard await TunHandler.shared.isCurrent(session), await wantsTun() else { return .cancelled }
+        let alive = await TCPConnectivity.canConnect(host: "127.0.0.1", port: getEffectiveSocksProxyPort(), timeout: 1)
+        guard await wantsTun() else { return .cancelled }
+        logger.info("TUN session=\(session) socks=\(alive) reload=\(reloadXray)")
+        await MainActor.run {
+            AppState.shared.tunRecovering = true
+            AppMenuManager.shared.refreshBasicMenus()
         }
         await stopTun()
-        // xray 出站绑定了物理网卡名, 网络变化后需按新网卡重新生成配置并重启核心
-        if reloadXray, lastCore == .XrayCore, await prepareAndStartCore(tunMode: true) == nil {
-            logger.warning("rebuildTun: xray core reload failed, falling back to full restart")
-            return await startAll()
+        tunFailure = nil
+        let network = PhysicalNetwork.current()
+        if !alive || wake || (reloadXray && lastCore == .XrayCore) {
+            guard await prepareAndStartCore(tunMode: true, network: network, recovering: true) != nil else {
+                logger.warning("TUN recovery failed: core")
+                return tunFailure == nil ? .temporary : .configuration
+            }
         }
-        let ok = await startTunWhenBackendReady() == .started
-        logger.info("rebuildTun done: \(ok.description)")
-        return ok
+        guard await wantsTun() else { return .cancelled }
+        let result = await startTunWhenBackendReady(network: network, recovering: true)
+        guard await wantsTun() else { return .cancelled }
+        guard result == .started else {
+            logger.warning("TUN recovery failed: \(String(describing: result))")
+            return tunFailure == nil ? .temporary : .configuration
+        }
+        await recordStartResult(true)
+        return captiveWaitTask == nil ? .started : .captive
+    }
+
+    func endRecovery(session: Int, configuration: Bool) async {
+        await lock(); defer { unlock() }
+        guard await TunHandler.shared.isCurrent(session), await wantsTun() else { return }
+        let message = configuration ? (tunFailure ?? .TunServiceStartFailed) : .TunRecoveryExhausted
+        await stopAll()
+        await recordStartResult(false)
+        await MainActor.run { AppMenuManager.shared.refreshAllMenus() }
+        makeToast(message: await localized(message), displayDuration: 6)
     }
 
     // MARK: - 内部组合操作（已持有锁时调用）
@@ -334,16 +379,17 @@ actor V2rayLaunch {
         // 干净起步: 清掉可能残留的 TUN
         await stopTun()
 
-        guard let _ = await prepareAndStartCore() else {
+        let mode = await MainActor.run { AppState.shared.runMode }
+        let network = mode == .tun ? PhysicalNetwork.current() : nil
+        guard await prepareAndStartCore(tunMode: mode == .tun, network: network) != nil else {
             setSystemProxy(mode: nil)
             running = false
             await syncTurnOn(false)
             return false
         }
 
-        let mode = await MainActor.run { AppState.shared.runMode }
         if mode == .tun {
-            switch await startTunWhenBackendReady() {
+            switch await startTunWhenBackendReady(network: network) {
             case .started:
                 break
             case .backendUnavailable:
@@ -391,17 +437,15 @@ actor V2rayLaunch {
 
     /// 写配置 + 启动代理核心。返回核心类型, 失败返回 nil。
     /// 不触碰 TUN、系统代理、DNS。
-    /// - Parameter tunMode: 生成核心配置时是否按 TUN 链路处理; nil 表示取当前运行模式。
-    private func prepareAndStartCore(tunMode: Bool? = nil) async -> CoreType? {
-        let currentMode = await MainActor.run { AppState.shared.runMode }
-        let tunMode = tunMode ?? (currentMode == .tun)
+    private func prepareAndStartCore(tunMode: Bool, network: PhysicalNetwork?, recovering: Bool = false) async -> CoreType? {
         let runningCombination = await MainActor.run { AppState.shared.runningCombination }
         if !runningCombination.isEmpty {
-            return await prepareAndStartCombinationCore(uuid: runningCombination, tunMode: tunMode)
+            return await prepareAndStartCombinationCore(uuid: runningCombination, tunMode: tunMode, bindInterface: network?.interface, recovering: recovering)
         }
 
         // 获取运行中的 profile
         guard let running = ProfileStore.shared.getRunning() else {
+            if recovering { tunFailure = .NoAvailableServerConfig; return nil }
             await noticeLocalized(title: .StartFailed, message: .NoAvailableServerConfig)
             await MainActor.run {
                 AppState.shared.runningProfile = ""
@@ -409,11 +453,16 @@ actor V2rayLaunch {
             }
             return nil
         }
+        if recovering, ProfileValidator.problem(of: running) != nil {
+            tunFailure = .TunInvalidConfiguration
+            return nil
+        }
         guard await ProfileValidator.ensureLaunchable([running]) else { return nil }
         // 启动前自动获取证书指纹
         let item = await CertPinningCoordinator.ensurePinnedCert(for: running)
         let coreDecision = item.resolveCoreCompatibility()
-        if let warningMessage = coreDecision.warningMessage {
+        if recovering && !coreDecision.canLaunch { tunFailure = .TunInvalidConfiguration; return nil }
+        if !recovering, let warningMessage = coreDecision.warningMessage {
             if coreDecision.canLaunch {
                 await showAlert(title: await localized(.XrayCompatibilityWarningTitle), message: warningMessage)
             } else {
@@ -450,11 +499,11 @@ actor V2rayLaunch {
         await LaunchAgent.shared.stopAgent()
         // 等待旧核心释放 SOCKS 端口（避免新核心 bind 失败）
         guard await waitForLocalTCPReleased(port: getEffectiveSocksProxyPort(), timeout: 2) else {
-            await noticeLocalized(title: .StartFailed, message: .LocalProxyPortNotReady)
+            if !recovering { await noticeLocalized(title: .StartFailed, message: .LocalProxyPortNotReady) }
             return nil
         }
 
-        createJsonFile(item: item, tunMode: tunMode)
+        createJsonFile(item: item, tunMode: tunMode, bindInterface: network?.interface)
 
         // 轮转日志
         truncateLogFile(appLogFilePath)
@@ -464,7 +513,7 @@ actor V2rayLaunch {
         // 启动守护进程
         let started = await LaunchAgent.shared.startAgent(coreType: coreDecision.coreType)
         if !started {
-            await noticeLocalized(title: .StartFailed, message: .LaunchDaemonStartFailed)
+            if !recovering { await noticeLocalized(title: .StartFailed, message: .LaunchDaemonStartFailed) }
             return nil
         }
 
@@ -472,6 +521,7 @@ actor V2rayLaunch {
         // 后台统计 + ping（非关键, 不阻塞）
         Task {
             await CoreTrafficStatsHandler.shared.startTask(coreType: coreDecision.coreType)
+            guard !recovering else { return }
             do {
                 try await RunningProfileCheck.shared.check()
             } catch {
@@ -483,8 +533,9 @@ actor V2rayLaunch {
         return coreDecision.coreType
     }
 
-    private func prepareAndStartCombinationCore(uuid: String, tunMode: Bool) async -> CoreType? {
+    private func prepareAndStartCombinationCore(uuid: String, tunMode: Bool, bindInterface: String?, recovering: Bool) async -> CoreType? {
         guard let combination = CombinedConfigStore.shared.getValidCombination(uuid: uuid) else {
+            if recovering { tunFailure = .InvalidCombinationStartTip; return nil }
             await noticeLocalized(title: .StartFailed, message: .InvalidCombinationStartTip)
             await MainActor.run { AppState.shared.runningCombination = "" }
             return nil
@@ -492,6 +543,10 @@ actor V2rayLaunch {
 
         let memberUUIDs = Set(combination.groups.flatMap { $0.outboundProfileUUIDs })
         let memberProfiles = ProfileStore.shared.fetchAll().filter { memberUUIDs.contains($0.uuid) }
+        if recovering, ProfileValidator.firstFailure(in: memberProfiles) != nil {
+            tunFailure = .TunInvalidConfiguration
+            return nil
+        }
         guard await ProfileValidator.ensureLaunchable(memberProfiles) else { return nil }
         let pinningResults = await CertPinningCoordinator.ensurePinnedCerts(for: memberProfiles)
         let profileOverrides = pinningResults.map(\.profile)
@@ -503,11 +558,13 @@ actor V2rayLaunch {
             profileOverrides: profileOverrides,
             forceSingboxProfileUUIDs: forceSingboxUUIDs
         ), let firstProfile = resolved.firstProfile else {
+            if recovering { tunFailure = .CombinationNoAvailableOutbounds; return nil }
             await noticeLocalized(title: .StartFailed, message: .CombinationNoAvailableOutbounds)
             return nil
         }
 
-        if let warningMessage = resolved.warningMessage {
+        if recovering && !resolved.canLaunch { tunFailure = .TunInvalidConfiguration; return nil }
+        if !recovering, let warningMessage = resolved.warningMessage {
             if resolved.canLaunch {
                 makeToast(message: warningMessage, displayDuration: 5)
             } else {
@@ -540,18 +597,18 @@ actor V2rayLaunch {
 
         await LaunchAgent.shared.stopAgent()
         guard await waitForLocalTCPReleased(port: getEffectiveSocksProxyPort(), timeout: 2) else {
-            await noticeLocalized(title: .StartFailed, message: .LocalProxyPortNotReady)
+            if !recovering { await noticeLocalized(title: .StartFailed, message: .LocalProxyPortNotReady) }
             return nil
         }
 
-        createJsonFile(combination: resolved, tunMode: tunMode)
+        createJsonFile(combination: resolved, tunMode: tunMode, bindInterface: bindInterface)
         truncateLogFile(appLogFilePath)
         LogRotation.rotateSessionLog(at: coreLogFilePath)
         LogRotation.cleanSessionBackups(at: coreLogFilePath)
 
         let started = await LaunchAgent.shared.startAgent(coreType: resolved.coreType)
         if !started {
-            await noticeLocalized(title: .StartFailed, message: .LaunchDaemonStartFailed)
+            if !recovering { await noticeLocalized(title: .StartFailed, message: .LaunchDaemonStartFailed) }
             return nil
         }
 
@@ -566,7 +623,7 @@ actor V2rayLaunch {
 
     // MARK: - TUN（守护进程 + DNS）
 
-    private func startTunWhenBackendReady() async -> TunStartResult {
+    private func startTunWhenBackendReady(network: PhysicalNetwork?, recovering: Bool = false, loginChecked: Bool = false) async -> TunStartResult {
         let port = getEffectiveSocksProxyPort()
         let result = await Self.startTunWhenBackendReady(
             waitForBackend: {
@@ -576,7 +633,8 @@ actor V2rayLaunch {
                 )
             },
             startDaemon: {
-                await self.startTun()
+                if recovering, !(await self.wantsTun()) { return false }
+                return await self.startTun(network: network, recovering: recovering, loginChecked: loginChecked)
             }
         )
         if result == .backendUnavailable {
@@ -589,13 +647,15 @@ actor V2rayLaunch {
 
     /// 重写 tun.json、启动 TUN 守护进程、设置防污染 DNS。调用前必须确认 SOCKS 已就绪。
     /// 检测到需要网页登录时不启动 TUN, 进入暂停并返回 true（TUN 模式保持, 登录后自动恢复）。
-    private func startTun() async -> Bool {
-        if await CaptivePortal.loginRequired() {
+    private func startTun(network: PhysicalNetwork?, recovering: Bool, loginChecked: Bool) async -> Bool {
+        tunFailure = nil
+        if !loginChecked, await CaptivePortal.shouldPause(network: network) {
             beginCaptiveWait()
             return true
         }
+        if recovering, !(await wantsTun()) { return false }
         // 检测并迁移旧版默认地址
-        let migrated = await TunConfigHandler.migrateLegacyDefaults()
+        let migrated = TunConfigHandler.migrateLegacyDefaults()
         if migrated {
             await MainActor.run {
                 AppSettings.shared.tunAddress = UserDefaults.get(forKey: .tunAddress, defaultValue: TunConfigHandler.defaultTunAddress)
@@ -607,29 +667,40 @@ actor V2rayLaunch {
         LogRotation.rotateSessionLog(at: runTunLogFilePath)
         LogRotation.cleanSessionBackups(at: tunLogFilePath)
         LogRotation.cleanSessionBackups(at: runTunLogFilePath)
-        let ok = await TunHandler.shared.start()
-        if ok {
-            Self.setupTunDns()
-            logger.info("startTun ok")
-            let ipv6Enabled = await AppSettings.shared.tunEnableIPv6
-            let showReminder = await AppSettings.shared.tunShowIPv6Reminder
-            if ipv6Enabled && showReminder {
-                let title = await localized(.TunEnableIPv6AlertTitle)
-                let msg = await localized(.TunEnableIPv6ChromeWarning)
-                let settingsLabel = await localized(.Settings)
-                let okLabel = await localized(.OK)
-                if await showConfirmAlert(title: title, message: msg, confirmTitle: settingsLabel, cancelTitle: okLabel) {
-                    await MainActor.run {
-                        NavigationState.shared.mainTab = .setting
-                        NavigationState.shared.settingTab = .tun
-                        MainWindowManager.shared.openMainWindow()
-                    }
+        let plan = TunConfigHandler.DnsPlan(network: network)
+        let result = await TunHandler.shared.start(plan: plan)
+        guard result == .started else {
+            if result == .invalidConfig { tunFailure = .TunInvalidConfiguration }
+            await stopTun()
+            return false
+        }
+        let dns = Self.setupTunDns(plan.placeholder)
+        guard dns == .success else {
+            logger.warning("TUN DNS setup failed: \(String(describing: dns))")
+            if dns == .incompatible { tunFailure = .DiagToolVersionOld }
+            await stopTun()
+            return false
+        }
+        await TunHandler.shared.startWatchdog()
+        if plan.refusesSuffixes {
+            makeToast(message: await localized(.TunDhcpUnavailable), displayDuration: 6)
+        }
+        let ipv6Enabled = await AppSettings.shared.tunEnableIPv6
+        let showReminder = await AppSettings.shared.tunShowIPv6Reminder
+        if !recovering && ipv6Enabled && showReminder {
+            let title = await localized(.TunEnableIPv6AlertTitle)
+            let msg = await localized(.TunEnableIPv6ChromeWarning)
+            let settingsLabel = await localized(.Settings)
+            let okLabel = await localized(.OK)
+            if await showConfirmAlert(title: title, message: msg, confirmTitle: settingsLabel, cancelTitle: okLabel) {
+                await MainActor.run {
+                    NavigationState.shared.mainTab = .setting
+                    NavigationState.shared.settingTab = .tun
+                    MainWindowManager.shared.openMainWindow()
                 }
             }
-        } else {
-            logger.warning("startTun: TUN daemon failed to start (continuing without teardown)")
         }
-        return ok
+        return true
     }
 
     /// 先停止 TUN 守护进程（移除路由）, 再恢复 DNS, 避免 DNS 已清除但路由仍指向失效 TUN 的中间状态。
@@ -654,7 +725,8 @@ actor V2rayLaunch {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(Self.captivePollInterval * 1_000_000_000))
                 if Task.isCancelled { return }
-                if !(await CaptivePortal.loginRequired()) {
+                if !(await CaptivePortal.shouldPause(waiting: true)) {
+                    guard !Task.isCancelled else { return }
                     await self?.resumeAfterCaptive(generation: generation)
                     return
                 }
@@ -665,25 +737,40 @@ actor V2rayLaunch {
     private func resumeAfterCaptive(generation: Int) async {
         await lock(); defer { unlock() }
         // 只认当前这一轮等待; 只清引用不取消: 当前正运行在该任务内
-        guard generation == captiveGeneration, captiveWaitTask != nil else { return }
+        guard !Task.isCancelled, generation == captiveGeneration, captiveWaitTask != nil else { return }
         captiveWaitTask = nil
-        let mode = await MainActor.run { AppState.shared.runMode }
-        guard running, mode == .tun else { return }
-        logger.info("captive portal login done, resuming TUN")
-        switch await startTunWhenBackendReady() {
-        case .started:
-            Task { @MainActor in makeToast(message: String(localized: .CaptivePortalTunResumed), displayDuration: 4) }
-        case .backendUnavailable:
-            await noticeLocalized(title: .StartFailed, message: .SocksPortNotReadyForTun)
-        case .daemonFailed:
+        guard await wantsTun() else { return }
+        if await startTunWhenBackendReady(network: PhysicalNetwork.current(), recovering: true, loginChecked: true) == .started {
+            if captiveWaitTask == nil {
+                makeToast(message: await localized(.CaptivePortalTunResumed), displayDuration: 4)
+            }
+        } else if !(await wantsTun()) {
+            return
+        } else if tunFailure != nil {
+            await stopAll()
+            await recordStartResult(false)
             await notifyTunFailed()
+        } else {
+            await TunHandler.shared.requestRecovery(reason: "login resume")
         }
     }
 
-    /// TUN 运行中检测到需要登录（登录过期、中途换网）: 重建 TUN, 由 startTun 进入暂停。
-    func pauseTunForCaptivePortal() async {
-        logger.warning("captive portal detected while TUN running, pausing TUN")
-        _ = await rebuildTun(reloadXray: false)
+    func autoPauseDisabled() async {
+        guard !CaptivePortal.autoPause, let task = captiveWaitTask else { return }
+        task.cancel()
+        await resumeAfterCaptive(generation: captiveGeneration)
+    }
+
+    func pauseTunForCaptivePortal(session: Int, watchdog: Int) async {
+        await lock(); defer { unlock() }
+        guard await TunHandler.shared.isCurrent(session), await TunHandler.shared.isCurrentWatchdog(watchdog),
+              await wantsTun(), CaptivePortal.autoPause else { return }
+        await stopTun()
+        if CaptivePortal.autoPause {
+            beginCaptiveWait()
+        } else if await wantsTun() {
+            await TunHandler.shared.requestRecovery(reason: "login pause disabled")
+        }
     }
 
     // MARK: - 端口探测
@@ -716,9 +803,9 @@ actor V2rayLaunch {
 
     // MARK: - 配置文件生成
 
-    private func createJsonFile(item: ProfileEntity, tunMode: Bool) {
+    private func createJsonFile(item: ProfileEntity, tunMode: Bool, bindInterface: String?) {
         let cfg = CoreConfigHandler()
-        let jsonText = cfg.toJSON(item: item, tunMode: tunMode)
+        let jsonText = cfg.toJSON(item: item, tunMode: tunMode, bindInterface: bindInterface)
         do {
             try jsonText.write(to: URL(fileURLWithPath: JsonConfigFilePath), atomically: true, encoding: .utf8)
             logger.info("createJsonFile: wrote \(JsonConfigFilePath)")
@@ -728,9 +815,9 @@ actor V2rayLaunch {
         }
     }
 
-    private func createJsonFile(combination resolved: CombinedConfigResolved, tunMode: Bool) {
+    private func createJsonFile(combination resolved: CombinedConfigResolved, tunMode: Bool, bindInterface: String?) {
         let cfg = CoreConfigHandler()
-        let jsonText = cfg.toJSON(combination: resolved, tunMode: tunMode)
+        let jsonText = cfg.toJSON(combination: resolved, tunMode: tunMode, bindInterface: bindInterface)
         do {
             try jsonText.write(to: URL(fileURLWithPath: JsonConfigFilePath), atomically: true, encoding: .utf8)
             logger.info("createCombinedJsonFile: wrote \(JsonConfigFilePath)")
@@ -776,35 +863,20 @@ actor V2rayLaunch {
 
     // MARK: - DNS management
 
-    /// 读取当前系统 DNS
-    nonisolated private static func readCurrentDns() -> [String] {
-        // V2rayUTool 对所有网络服务设置 DNS, 这里遍历全部服务（服务名因机型/用户重命名而异）
-        let listing = (try? runCommand(at: "/usr/sbin/networksetup", with: ["-listallnetworkservices"])) ?? ""
-        let services = listing.split(separator: "\n").dropFirst().map(String.init).filter { !$0.hasPrefix("*") }
-        for svc in services {
-            if let output = try? runCommand(at: "/usr/sbin/networksetup", with: ["-getdnsservers", svc]) {
-                let servers = output.split(separator: "\n").filter { !$0.contains("empty") && !$0.contains("There") }
-                if !servers.isEmpty {
-                    return servers.map { $0.trimmingCharacters(in: .whitespaces) }
-                }
-            }
-        }
-        return []
-    }
-
     /// TUN 启动后把系统 DNS 指向占位地址（通过 V2rayUTool 提权），使系统 DNS 查询进入 TUN 由 hijack-dns 分流。
     /// 原始 DNS 由 V2rayUTool 在 SCPreferences 锁事务内按网络服务 ID 记录，原因与地址选择见 TunConfigHandler.systemDnsAddress。
-    nonisolated static func setupTunDns() {
-        let dnsServer = TunConfigHandler.systemDnsAddress()
+    enum DnsSetupResult: Equatable {
+        case success, incompatible, failed
+    }
+
+    nonisolated static func setupTunDns(_ address: String, run: (String, [String]) throws -> String = runCommand) -> DnsSetupResult {
         do {
-            let output = try runCommand(at: v2rayUTool, with: ["-tun-dns-set", dnsServer])
-            if output.contains("Usage:") {
-                logger.warning("setupTunDns: V2rayUTool does not support -tun-dns-set")
-                return
-            }
-            logger.info("DNS set to \(dnsServer)")
+            let output = try run(v2rayUTool, ["-tun-dns-set", address])
+            return output.contains("Usage:") ? .incompatible : .success
+        } catch CommandExecutionError.executionFailed(let output, _) where output.contains("Usage:") {
+            return .incompatible
         } catch {
-            logger.warning("DNS change failed: \(error)")
+            return .failed
         }
     }
 
@@ -826,33 +898,6 @@ actor V2rayLaunch {
             // 保留旧记录, 下次停止/启动时重试
             logger.warning("restoreTunDns failed, will retry later: \(error)")
         }
-    }
-
-    /// 旧版本 TUN 期间可能写入系统 DNS 的值: 8f63189 固定 1.1.1.1, 之后为"Tun 国外 DNS"选项
-    /// （1.1.1.1 / 8.8.8.8 / 9.9.9.9 / 208.67.222.222）。写入时用的选项可能已被用户改过, 因此全部视为候选。
-    static let legacyTunSystemDns = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222"]
-
-    /// 一次性迁移（升级后首次启动）: 旧版本异常退出会残留上述 DNS, 且没有新版的写入记录, restoreTunDns 不会处理。
-    /// 无新版记录且系统 DNS 恰好是单个候选值时视为旧版残留, 恢复为 DHCP（与旧版本自身的残留判断一致）。
-    nonisolated static func migrateLegacyTunDns() {
-        guard !UserDefaults.getBool(forKey: .tunDnsLegacyMigrated) else { return }
-        // 只有用过 TUN 的用户才可能有旧版残留（tun.json 仅在启动 TUN 时生成）; 未用过 TUN 的用户手动设的 8.8.8.8 等不能动
-        guard FileManager.default.fileExists(atPath: TunConfigFilePath) else {
-            UserDefaults.setBool(forKey: .tunDnsLegacyMigrated, value: true)
-            return
-        }
-        var candidates = Set(legacyTunSystemDns)
-        candidates.insert(UserDefaults.get(forKey: .tunDnsRemote, defaultValue: "1.1.1.1"))
-        let current = readCurrentDns()
-        if UserDefaults.get(forKey: .tunDnsSetValue).isEmpty, current.count == 1, candidates.contains(current[0]) {
-            guard let output = try? runCommand(at: v2rayUTool, with: ["-tun-dns-reset", current[0]]),
-                  !output.contains("Usage:") else {
-                logger.warning("migrateLegacyTunDns: clear failed, will retry next launch")
-                return
-            }
-            logger.info("migrateLegacyTunDns: cleared legacy TUN DNS residue \(current)")
-        }
-        UserDefaults.setBool(forKey: .tunDnsLegacyMigrated, value: true)
     }
 
     nonisolated private static func clearTunDnsRecord() {

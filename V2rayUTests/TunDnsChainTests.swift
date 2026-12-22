@@ -24,12 +24,13 @@ import Testing
             UserDefaults.set(forKey: .tunDnsChina, value: "223.5.5.5")
             UserDefaults.set(forKey: .dnsBootstrap, value: "223.5.5.5")
             UserDefaults.set(forKey: .tunRouteExcludeHosts, value: "")
-            #expect(TunConfigHandler.systemDnsAddress() == "114.114.114.114")
+            #expect(TunConfigHandler.systemDnsAddress(dhcpDns: nil) == "114.114.114.114")
+            #expect(TunConfigHandler.systemDnsAddress(dhcpDns: "114.114.114.114") == "114.114.115.115")
             // 不能用被 route_exclude 的地址（tunDnsChina / bootstrap / 用户排除），否则查询绕过 TUN
             UserDefaults.set(forKey: .tunDnsChina, value: "114.114.114.114")
-            #expect(TunConfigHandler.systemDnsAddress() == "114.114.115.115")
+            #expect(TunConfigHandler.systemDnsAddress(dhcpDns: nil) == "114.114.115.115")
             UserDefaults.set(forKey: .tunRouteExcludeHosts, value: "114.114.0.0/16, example.com")
-            #expect(TunConfigHandler.systemDnsAddress() == "180.76.76.76")
+            #expect(TunConfigHandler.systemDnsAddress(dhcpDns: nil) == "180.76.76.76")
             // 永远不会选用支持 DDR 的公共 DNS
             for ddr in ["1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222"] {
                 #expect(!TunConfigHandler.systemDnsPlaceholders.contains(ddr))
@@ -44,20 +45,20 @@ import Testing
             UserDefaults.set(forKey: .dnsBootstrap, value: "223.5.5.5")
             UserDefaults.set(forKey: .tunRouteExcludeHosts, value: "")
             UserDefaults.set(forKey: .tunDnsSystemPlaceholder, value: " 119.28.28.28 ")
-            #expect(TunConfigHandler.systemDnsAddress() == "119.28.28.28")
+            #expect(TunConfigHandler.systemDnsAddress(dhcpDns: nil) == "119.28.28.28")
             // 局域网 / 非 IPv4 / 被排除的地址都回退自动选择
             // 支持 DDR 的公共 DNS 会被 macOS 升级为加密 DNS 绕过 TUN（#1690）, 也不能用
             for bad in ["192.168.1.1", "10.0.0.1", "abc", "2400:3200::1", "223.5.5.5", "1.1.1.1", "1.0.0.1", "8.8.8.8", "9.9.9.9"] {
                 UserDefaults.set(forKey: .tunDnsSystemPlaceholder, value: bad)
-                #expect(TunConfigHandler.systemDnsAddress() == "114.114.114.114")
+                #expect(TunConfigHandler.systemDnsAddress(dhcpDns: nil) == "114.114.114.114")
             }
             UserDefaults.set(forKey: .tunDnsSystemPlaceholder, value: "119.28.28.28")
             UserDefaults.set(forKey: .tunRouteExcludeHosts, value: "119.28.28.0/24")
-            #expect(TunConfigHandler.systemDnsAddress() == "114.114.114.114")
+            #expect(TunConfigHandler.systemDnsAddress(dhcpDns: nil) == "114.114.114.114")
             // 清空即恢复默认 114
             UserDefaults.set(forKey: .tunRouteExcludeHosts, value: "")
             UserDefaults.set(forKey: .tunDnsSystemPlaceholder, value: "")
-            #expect(TunConfigHandler.systemDnsAddress() == TunConfigHandler.defaultSystemDnsPlaceholder)
+            #expect(TunConfigHandler.systemDnsAddress(dhcpDns: nil) == TunConfigHandler.defaultSystemDnsPlaceholder)
         }
     }
 
@@ -132,81 +133,129 @@ import Testing
         #expect(CaptivePortal.classify(curlOutput: "garbage") == .unknown)
     }
 
-    @Test("Detection domains resolve via DHCP DNS and route direct in TUN")
-    func captiveWhitelistInTunConfig() throws {
-        testSingboxVersionOverride = "1.13.15"
-        defer { testSingboxVersionOverride = nil }
-        let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(TunConfigHandler.buildTunConfig().utf8))
-        let routeIdx = try #require(config.route.rules.firstIndex { $0.domain == CaptivePortal.detectionDomains })
-        #expect(config.route.rules[routeIdx].outbound == "direct")
-        let hijackIdx = try #require(config.route.rules.firstIndex { $0.action == "hijack-dns" })
-        #expect(hijackIdx < routeIdx)
-        if let dhcp = CaptivePortal.dhcpDns() {
-            #expect(config.dns.servers.contains { $0.tag == "dhcp-dns" && $0.server == dhcp })
-            #expect(config.dns.rules.first?.server == "dhcp-dns")
-            #expect(config.dns.rules.first?.domain == CaptivePortal.detectionDomains)
-        }
+    @Test func captiveUnknownPreservesState() async {
+        #expect(await CaptivePortal.shouldPause(status: .unknown, waiting: false) { false } == false)
+        #expect(await CaptivePortal.shouldPause(status: .unknown, waiting: true) { false })
+        #expect(await CaptivePortal.shouldPause(status: .online, waiting: true) { false } == false)
+        #expect(await CaptivePortal.shouldPause(status: .captive, waiting: true) { true } == false)
     }
 
-    // MARK: - 国内 DNS 跟随 DHCP / 内网后缀
+    private func network(_ dns: String?) -> PhysicalNetwork {
+        PhysicalNetwork(service: "A", interface: "en0", addresses: ["192.0.2.2"], gateway: "192.0.2.1", dhcpDns: dns)
+    }
 
-    @Test("China DNS follows DHCP and user suffixes resolve via dhcp-dns")
-    func chinaDnsFollowsDhcp() throws {
-        testSingboxVersionOverride = "1.13.15"
+    @Test func physicalSnapshot() throws {
+        var values: [String: [String: Any]] = [
+            PhysicalNetwork.global: ["PrimaryService": "A"],
+            "State:/Network/Service/A/IPv4": ["InterfaceName": "en0", "Addresses": ["192.0.2.2"], "Router": "192.0.2.1"],
+            "State:/Network/Service/A/DHCP": ["Option_6": Data([192, 0, 2, 53, 192, 0, 2, 54])]
+        ]
+        let original = try #require(PhysicalNetwork.snapshot(values))
+        #expect(original == network("192.0.2.53"))
+        values["State:/Network/Service/A/DNS"] = ["ServerAddresses": ["114.114.114.114"]]
+        values["State:/Network/Service/B/IPv4"] = ["InterfaceName": "utun1", "Addresses": ["10.0.0.1"], "Router": "10.0.0.2"]
+        #expect(PhysicalNetwork.snapshot(values) == original)
+        for (key, value) in [("Router", "192.0.2.3" as Any), ("Addresses", ["192.0.2.4"] as Any), ("InterfaceName", "en1" as Any)] {
+            var changed = values
+            changed["State:/Network/Service/A/IPv4"]?[key] = value
+            #expect(PhysicalNetwork.snapshot(changed) != original)
+        }
+        values["State:/Network/Service/A/DHCP"] = ["Option_6": Data([192, 0, 2, 55])]
+        #expect(PhysicalNetwork.snapshot(values) == network("192.0.2.55"))
+        values[PhysicalNetwork.global] = ["PrimaryService": "B"]
+        #expect(PhysicalNetwork.snapshot(values) == network("192.0.2.55"))
+        values["State:/Network/Service/C/IPv4"] = ["InterfaceName": "en1", "Addresses": ["10.1.0.1"], "Router": "10.1.0.2"]
+        #expect(PhysicalNetwork.snapshot(values) == nil)
+    }
+
+    @Test func dhcpMatrix() throws {
         defer { testSingboxVersionOverride = nil }
-        try withDefaults([.tunDnsChina, .tunDnsChinaMode, .tunDhcpDnsDomains]) {
+        try withDefaults([.tunDnsChina, .tunDnsChinaMode, .tunDhcpDnsDomains, .tunRouteExcludeHosts, .dnsBootstrap]) {
             UserDefaults.set(forKey: .tunDnsChina, value: "223.5.5.5")
-            UserDefaults.set(forKey: .tunDnsChinaMode, value: TunChinaDnsMode.dhcp.rawValue)
-            UserDefaults.set(forKey: .tunDhcpDnsDomains, value: " .internal, .corp\nexample.local ")
-
-            #expect(TunConfigHandler.dhcpDnsDomainSuffixes() == [".internal", ".corp", "example.local"])
-
-            let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(TunConfigHandler.buildTunConfig().utf8))
-            // 后缀规则指向 dhcp-dns, 且优先级高于 geosite-cn
-            let suffixIdx = try #require(config.dns.rules.firstIndex { $0.domain_suffix != nil })
-            #expect(config.dns.rules[suffixIdx].server == "dhcp-dns")
-            #expect(config.dns.rules[suffixIdx].domain_suffix == [".internal", ".corp", "example.local"])
-            // 1.12+ 内置 geosite 规则集, geosite:cn 会被转成 rule_set 引用
-            let cnIdx = try #require(config.dns.rules.firstIndex { $0.rule_set == ["geosite-cn"] })
-            #expect(suffixIdx < cnIdx)
-
-            let chinaServer = try #require(config.dns.servers.first { $0.tag == "local-dns" })
-            // 写当前网络 DHCP 下发的 DNS 字面地址; 读不到时回退手动地址
-            if let dhcp = CaptivePortal.dhcpDns() {
-                #expect(chinaServer.type == "udp")
-                #expect(chinaServer.server == dhcp)
-                #expect(chinaServer.interface == nil)
-                // DHCP 下发的 DNS 在路由层面绕过 TUN（route_exclude 里统一规范化成 /32）
-                #expect(TunConfigHandler.mergedRouteExcludeAddresses(userConfigured: []).contains("\(dhcp)/32"))
-            } else {
-                #expect(chinaServer.type == "udp")
-                #expect(chinaServer.server == "223.5.5.5")
+            UserDefaults.set(forKey: .dnsBootstrap, value: "223.5.5.5")
+            UserDefaults.set(forKey: .tunRouteExcludeHosts, value: "")
+            for version in ["1.11.15", "1.13.12"] {
+                testSingboxVersionOverride = version
+                let modern = SingboxVersionCheck.supportsNewDnsFormat()
+                for mode in [TunChinaDnsMode.manual, .dhcp] {
+                    UserDefaults.set(forKey: .tunDnsChinaMode, value: mode.rawValue)
+                    for suffix in ["", " .internal, .corp\nexample.local "] {
+                        UserDefaults.set(forKey: .tunDhcpDnsDomains, value: suffix)
+                        for dns in ["192.0.2.53", nil] {
+                            let plan = TunConfigHandler.DnsPlan(network: network(dns))
+                            let json = TunConfigHandler.buildTunConfig(plan: plan)
+                            let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(json.utf8))
+                            let local = try #require(config.dns.servers.first { $0.tag == "local-dns" })
+                            let expected = mode == .dhcp ? dns ?? "223.5.5.5" : "223.5.5.5"
+                            #expect(modern ? local.server == expected : local.address == "udp://\(expected)")
+                            #expect(!plan.exclusions.contains("192.0.2.53/32"))
+                            let captive = config.dns.rules.first { $0.domain == CaptivePortal.detectionDomains }
+                            #expect(captive?.server == (dns == nil ? nil : "dhcp-dns"))
+                            let direct = try #require(config.route.rules.firstIndex { $0.domain == CaptivePortal.detectionDomains })
+                            #expect(config.route.rules[direct].outbound == "direct")
+                            #expect(try #require(config.route.rules.firstIndex { $0.action == "hijack-dns" }) < direct)
+                            let rule = config.dns.rules.first { $0.domain_suffix != nil }
+                            if suffix.isEmpty {
+                                #expect(rule == nil)
+                            } else {
+                                #expect(rule?.domain_suffix == [".internal", ".corp", "example.local"])
+                                if dns != nil {
+                                    #expect(rule?.server == "dhcp-dns")
+                                } else if modern {
+                                    #expect(rule?.action == "reject")
+                                } else {
+                                    #expect(rule?.server == "no-dhcp")
+                                    #expect(config.dns.servers.contains { $0.address == "rcode://refused" })
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    @Test("Manual China DNS stays a literal address and no suffix rule by default")
-    func manualChinaDnsUnchanged() throws {
-        testSingboxVersionOverride = "1.13.15"
-        defer { testSingboxVersionOverride = nil }
-        try withDefaults([.tunDnsChina, .tunDnsChinaMode, .tunDhcpDnsDomains]) {
-            UserDefaults.set(forKey: .tunDnsChina, value: "223.5.5.5")
-            UserDefaults.set(forKey: .tunDnsChinaMode, value: TunChinaDnsMode.manual.rawValue)
-            UserDefaults.del(forKey: .tunDhcpDnsDomains)
-
-            let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(TunConfigHandler.buildTunConfig().utf8))
-            let chinaServer = try #require(config.dns.servers.first { $0.tag == "local-dns" })
-            #expect(chinaServer.type == "udp")
-            #expect(chinaServer.server == "223.5.5.5")
-            #expect(!config.dns.rules.contains { $0.domain_suffix != nil })
-        }
+    @Test func helperResults() {
+        #expect(V2rayLaunch.setupTunDns("192.0.2.53") { _, _ in "Usage:" } == .incompatible)
+        #expect(V2rayLaunch.setupTunDns("192.0.2.53") { _, _ in throw CommandExecutionError.executionFailed("Usage:", 1) } == .incompatible)
+        #expect(V2rayLaunch.setupTunDns("192.0.2.53") { _, _ in throw CommandExecutionError.executionFailed("failed", 1) } == .failed)
+        #expect(V2rayLaunch.setupTunDns("192.0.2.53") { _, args in args == ["-tun-dns-set", "192.0.2.53"] ? "" : "Usage:" } == .success)
     }
+
+    @Test func recoveryBudget() {
+        var budget = TunHandler.RecoveryBudget()
+        let now = Date()
+        #expect(budget.delay(at: now) == 0)
+        budget.record(at: now, failed: true)
+        #expect(budget.delay(at: now) == 8)
+        #expect(budget.delay(at: now.addingTimeInterval(8)) == 0)
+        budget.record(at: now.addingTimeInterval(8), failed: true)
+        #expect(budget.delay(at: now.addingTimeInterval(8)) == 16)
+        budget.record(at: now.addingTimeInterval(24), failed: true)
+        #expect(budget.delay(at: now.addingTimeInterval(119)) == nil)
+        #expect(budget.delay(at: now.addingTimeInterval(120)) == 0)
+    }
+
+    @Test func captiveSetting() async {
+        let key = UserDefaults.KEY.tunAutoPauseForLogin
+        let old = UserDefaults.standard.object(forKey: key.rawValue)
+        defer { UserDefaults.standard.set(old, forKey: key.rawValue) }
+        UserDefaults.del(forKey: key)
+        #expect(await CaptivePortal.shouldPause { true })
+        let paused = await CaptivePortal.shouldPause {
+            UserDefaults.setBool(forKey: key, value: false)
+            return true
+        }
+        #expect(!paused)
+        #expect(await CaptivePortal.shouldPause { Issue.record("Unexpected login probe"); return true } == false)
+    }
+
 
     // MARK: - xray behind TUN
 
     private func xrayConfig(tunChainMode: Bool) throws -> [String: Any] {
         let profile = ProfileEntity(protocol: .vless, address: "example.com", port: 443, password: "uuid", network: .tcp, security: .tls)
-        let json = V2rayConfigHandler(tunChainMode: tunChainMode).toJSON(item: profile)
+        let json = V2rayConfigHandler(tunChainMode: tunChainMode, bindInterface: "en7").toJSON(item: profile)
         return try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
     }
 
@@ -228,7 +277,7 @@ import Testing
             #expect(sniffing["routeOnly"] as? Bool == true)
         }
 
-        let iface = TunConfigHandler.physicalDefaultInterface()
+        let iface = "en7"
         let proxy = try #require(outbounds(config).first { $0["protocol"] as? String == "vless" })
         let proxySockopt = try #require(sockopt(proxy))
         #expect(["UseIPv4v6", "UseIPv4"].contains(proxySockopt["domainStrategy"] as? String ?? ""))
