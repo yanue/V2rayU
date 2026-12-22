@@ -832,11 +832,36 @@ final class AppMenuManager: NSObject, NSMenuDelegate {
     }
 
     func scanQRCode() {
-        let uri: String = Scanner.scanQRCodeFromScreen()
-        if uri.count > 0 {
-            importUri(url: uri)
-        } else {
-            noticeTip(title: "import server fail", informativeText: "no found qrcode")
+        Task { @MainActor in
+            let title = String(localized: .ScanQRCodeFromScreen)
+            if !CGPreflightScreenCaptureAccess() {
+                let prompt = NSAlert()
+                prompt.messageText = title
+                prompt.informativeText = String(localized: .ScanCaptureExplanation)
+                prompt.addButton(withTitle: String(localized: .ScanContinue))
+                prompt.addButton(withTitle: String(localized: .Cancel))
+                guard await presentAlert(prompt) == .alertFirstButtonReturn else { return }
+
+                CGRequestScreenCaptureAccess()
+                guard CGPreflightScreenCaptureAccess() else {
+                    let settings = NSAlert()
+                    settings.messageText = title
+                    settings.informativeText = String(localized: .ScanCapturePermissionRequired)
+                    settings.addButton(withTitle: String(localized: .OpenSettings))
+                    settings.addButton(withTitle: String(localized: .Cancel))
+                    if await presentAlert(settings) == .alertFirstButtonReturn,
+                       let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    return
+                }
+            }
+
+            switch Scanner.scanQRCodeFromScreen() {
+            case .found(let uri): importUri(url: uri)
+            case .captureFailed: noticeTip(title: title, informativeText: String(localized: .ScanCaptureFailed))
+            case .notFound: noticeTip(title: title, informativeText: String(localized: .ScanNoSupportedCode))
+            }
         }
     }
 

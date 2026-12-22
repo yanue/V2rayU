@@ -383,6 +383,11 @@
 "Testing" = "測試中";
 "ImportServersFromClipboard" = "從剪貼簿匯入伺服器";
 "ScanQRCodeFromScreen" = "掃描螢幕上的 QR Code";
+"ScanCaptureExplanation" = "識別 QR Code 需要擷取目前的螢幕畫面。畫面僅在本機識別，不會儲存或上傳，也不會錄音。";
+"ScanContinue" = "繼續";
+"ScanCapturePermissionRequired" = "請在「系統設定 → 私隱與保安」中允許 V2rayU 錄製螢幕，然後重新掃描。";
+"ScanCaptureFailed" = "無法擷取螢幕畫面，請重試。";
+"ScanNoSupportedCode" = "找不到支援的 QR Code。";
 "ShareQrCode" = "分享 QR Code";
 "CopyHttpProxyShellExportLine" = "複製 HTTP 代理 Shell 匯出命令";
 "CheckForUpdates" = "檢查更新";

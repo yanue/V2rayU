@@ -3,54 +3,42 @@ import CoreGraphics
 import CoreImage
 
 class Scanner {
-    // scan from screen
-    static func scanQRCodeFromScreen() -> String {
-        var displayCount: UInt32 = 0
-        var result = CGGetActiveDisplayList(0, nil, &displayCount)
-        if Int(result.rawValue) != 0 {
-            return ""
-        }
-        let allocated = Int(displayCount)
-        let activeDisplays: UnsafeMutablePointer<UInt32> = UnsafeMutablePointer<CGDirectDisplayID>.allocate(capacity: allocated)
-
-        result = CGGetActiveDisplayList(displayCount, activeDisplays, &displayCount)
-        if Int(result.rawValue) != 0 {
-            return ""
-        }
-
-        var qrStr = ""
-
-        for i in 0 ..< displayCount {
-            let str = getQrcodeStr(displayID: activeDisplays[Int(i)])
-            // support: ss:// | ssr:// | vmess://
-            if supportProtocol(uri: str) {
-                qrStr = str
-                break
-            }
-        }
-
-        activeDisplays.deallocate()
-
-        return qrStr
+    enum ScanResult {
+        case captureFailed, notFound
+        case found(String)
     }
 
-    private static func getQrcodeStr(displayID: CGDirectDisplayID) -> String {
-        guard let qrcodeImg = CGDisplayCreateImage(displayID) else {
-            return ""
+    static func scanQRCodeFromScreen() -> ScanResult {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return .captureFailed }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success, count > 0,
+              let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                        options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
+            return .captureFailed
         }
 
-        guard let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
-            return ""
+        var result = ScanResult.notFound
+        for display in displays.prefix(Int(count)) {
+            guard let image = CGDisplayCreateImage(display) else {
+                result = .captureFailed
+                continue
+            }
+            let features = detector.features(in: CIImage(cgImage: image))
+            if let uri = firstValidURI(features.compactMap { ($0 as? CIQRCodeFeature)?.messageString }) {
+                return .found(uri)
+            }
         }
-        let ciImage: CIImage = CIImage(cgImage: qrcodeImg)
-        let features = detector.features(in: ciImage)
+        return result
+    }
 
-        var qrCodeLink = ""
-
-        for feature in features.compactMap({ $0 as? CIQRCodeFeature }) {
-            qrCodeLink += feature.messageString ?? ""
+    static func firstValidURI(_ messages: [String]) -> String? {
+        for message in messages {
+            let uri = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if supportProtocol(uri: uri), !uri.contains(where: \.isNewline), ImportUri(share_uri: uri).doImport() != nil {
+                return uri
+            }
         }
-
-        return qrCodeLink
+        return nil
     }
 }

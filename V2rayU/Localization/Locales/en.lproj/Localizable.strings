@@ -383,6 +383,11 @@
 "Testing" = "Testing";
 "ImportServersFromClipboard" = "Import Servers from Clipboard";
 "ScanQRCodeFromScreen" = "Scan QR Code from Screen";
+"ScanCaptureExplanation" = "To read QR codes, V2rayU captures your screens and processes the images on this Mac. It does not save or upload the images or record audio.";
+"ScanContinue" = "Continue";
+"ScanCapturePermissionRequired" = "Allow V2rayU to record the screen in System Settings → Privacy & Security, then scan again.";
+"ScanCaptureFailed" = "Could not capture the screen. Please try again.";
+"ScanNoSupportedCode" = "No supported QR code found.";
 "ShareQrCode" = "Share QR Code";
 "CopyHttpProxyShellExportLine" = "Copy HTTP Proxy Shell Export Line";
 "CheckForUpdates" = "Check for Updates";
