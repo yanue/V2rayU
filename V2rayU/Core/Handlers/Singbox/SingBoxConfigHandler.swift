@@ -6,8 +6,11 @@
 //
 
 import Foundation
+import Network
 
 enum SingboxVersionCheck {
+    @TaskLocal static var testVersion: String?
+
     static func supportsSniffRuleAction() -> Bool {
         guard let version = SingboxVersion(getSingboxVersion()) else { return true }
         return version >= SingboxVersion(1, 11, 0)
@@ -429,7 +432,7 @@ class SingboxConfigHandler {
         )
     }
 
-    private func migratingDnsServerIfNeeded(_ config: DNSConfig) -> DNSConfig {
+    func migratingDnsServerIfNeeded(_ config: DNSConfig) -> DNSConfig {
         var config = config
         for i in config.servers.indices {
             let server = config.servers[i]
@@ -444,29 +447,20 @@ class SingboxConfigHandler {
                 if iface != "auto" {
                     config.servers[i].interface = iface.isEmpty ? nil : iface
                 }
-            } else if let url = URL(string: address), let scheme = url.scheme {
-                guard let host = url.host, !host.isEmpty else { continue }
-                switch scheme {
-                case "udp", "tcp", "tls", "quic":
-                    config.servers[i].type = scheme
-                    if let port = url.port {
-                        config.servers[i].server = "\(host):\(port)"
-                    } else {
-                        config.servers[i].server = host
-                    }
-                case "https":
-                    config.servers[i].type = "https"
-                    config.servers[i].server = host
-                    config.servers[i].path = url.path.isEmpty || url.path == "/" ? nil : url.path
-                case "h3":
-                    config.servers[i].type = "h3"
-                    config.servers[i].server = host
-                    config.servers[i].path = url.path.isEmpty || url.path == "/" ? nil : url.path
-                default:
-                    continue
-                }
+            } else if IPv6Address(address) != nil {
+                config.servers[i].type = "udp"
+                config.servers[i].server = address
             } else {
-                continue
+                let raw = address.contains("://") ? address : "udp://\(address)"
+                guard let url = URL(string: raw), let scheme = url.scheme,
+                      ["udp", "tcp", "tls", "quic", "https", "h3"].contains(scheme),
+                      let host = url.host, !host.isEmpty else { continue }
+                config.servers[i].type = scheme
+                config.servers[i].server = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                config.servers[i].server_port = url.port
+                if scheme == "https" || scheme == "h3" {
+                    config.servers[i].path = url.path.isEmpty || url.path == "/" ? nil : url.path
+                }
             }
             config.servers[i].domain_resolver = server.address_resolver
             config.servers[i].address = nil
@@ -479,7 +473,9 @@ class SingboxConfigHandler {
         var config = config
         for i in config.servers.indices {
             let server = config.servers[i]
-            guard server.address == nil, let type = server.type, let srv = server.server else { continue }
+            guard server.address == nil, let type = server.type else { continue }
+            let host = server.server ?? ""
+            let srv = (host.contains(":") ? "[\(host)]" : host) + (server.server_port.map { ":\($0)" } ?? "")
             switch type {
             case "local":
                 config.servers[i].address = "local"
@@ -502,6 +498,7 @@ class SingboxConfigHandler {
             config.servers[i].address_resolver = server.domain_resolver
             config.servers[i].type = nil
             config.servers[i].server = nil
+            config.servers[i].server_port = nil
             config.servers[i].path = nil
             config.servers[i].domain_resolver = nil
         }

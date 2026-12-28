@@ -17,9 +17,12 @@ struct SingboxStruct: Codable {
     var route: RouteConfig = RouteConfig()
     var experimental: ExperimentalConfig? = nil   // 新增字段
 
-    func toJSON() -> String {
+    func toJSON(version: SingboxVersion = SingboxVersion(getSingboxVersion()) ?? SingboxVersion(1, 13, 0)) -> String {
         var config = self
-        if SingboxVersionCheck.supportsWireGuardEndpoint() {
+        if version >= SingboxVersion(1, 14, 0) {
+            config.dns.independent_cache = nil
+        }
+        if version >= SingboxVersion(1, 11, 0) {
             config.moveWireGuardToEndpoints()
         }
         let encoder = JSONEncoder()
@@ -354,6 +357,7 @@ struct DNSServer: Codable {
     var tag: String?
     var type: String?
     var server: String?
+    var server_port: Int?
     var domain_resolver: String?
     var path: String?
     var detour: String?

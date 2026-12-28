@@ -95,7 +95,7 @@ class SingboxOutboundHandler {
             server: profile.address,
             server_port: profile.port,
             password: profile.password,
-            method: profile.encryption,
+            method: profile.encryption.lowercased() == "plain" ? "none" : profile.encryption,
             tls: buildTLS(),
             transport: buildTransport()
         )

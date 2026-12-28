@@ -100,7 +100,7 @@ func getSingboxShortVersion(refresh: Bool = false) -> String {
 }
 
 func getSingboxVersion(refresh: Bool = false) -> String {
-    if let override = testSingboxVersionOverride {
+    if let override = SingboxVersionCheck.testVersion ?? testSingboxVersionOverride {
         return override
     }
 

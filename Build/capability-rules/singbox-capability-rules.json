@@ -1,6 +1,7 @@
 {
   "schema_version": 4,
   "core": "sing-box",
+  "latest_reviewed_version": "1.14.12",
   "capabilities": [
     {
       "key": "outbound.freedom",
@@ -23,11 +24,11 @@
       "docs_path": null,
       "rule": {
         "type": "compatibility",
-        "note": "V2rayU 当前将 blackhole 映射为 sing-box block 出站。"
+        "note": "1.13 起 block 出站已删除，改用 reject 路由动作。"
       },
       "app_support": {
         "level": "supported",
-        "note": "当前生成器直接输出 block。"
+        "note": "生成器按版本选择 block 出站或 reject 路由动作。"
       }
     },
     {
