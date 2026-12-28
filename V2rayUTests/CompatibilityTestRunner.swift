@@ -92,6 +92,14 @@ import Testing
         coreType: CoreType,
         version: String
     ) -> ProfileTestResult {
+        V2rayOutboundHandler.$testCoreVersionOverride.withValue(coreType == .XrayCore ? XrayVersion(version) : nil) {
+            SingboxVersionCheck.$testVersion.withValue(coreType == .SingBox ? version : nil) {
+                testWithVersion(profile: profile, coreType: coreType, version: version)
+            }
+        }
+    }
+
+    private func testWithVersion(profile: ProfileEntity, coreType: CoreType, version: String) -> ProfileTestResult {
         let binaryPath = CompatibilityTestConfig.binaryPath(core: coreType, version: version)
 
         guard FileManager.default.isExecutableFile(atPath: binaryPath) else {
@@ -139,11 +147,7 @@ import Testing
         print("  Testing \(profile.remark) on port \(bindPort)...")
         var testProfile = profile
         testProfile.coreType = coreType == .XrayCore ? .xray : .singbox
-        if coreType == .XrayCore {
-            V2rayOutboundHandler.testCoreVersionOverride = XrayVersion(version)
-        }
         let jsonText = configHandler.toJSON(item: testProfile, httpPort: String(bindPort), latencyPort: nil)
-        V2rayOutboundHandler.testCoreVersionOverride = nil
 
         return launchAndTest(
             profile: profile,
@@ -329,6 +333,9 @@ import Testing
     private func predictXrayCapability(profile: ProfileEntity, version: String) -> String {
         let xrayVersion = XrayVersion(version)
         var issues: [XrayCompatibilityIssue] = []
+        if let issue = XrayCompatibilityResolver.plaintextIssue(for: profile, version: xrayVersion) {
+            issues.append(issue)
+        }
         if let def = XraySupportCatalog.definition(forOutbound: profile.protocol),
            let issue = XraySupportCatalog.evaluate(definition: def, version: xrayVersion) {
             issues.append(issue)

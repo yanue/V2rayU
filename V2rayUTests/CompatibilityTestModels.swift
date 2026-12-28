@@ -4,7 +4,7 @@ import Foundation
 // MARK: - Test environment configuration
 
 struct CompatibilityTestConfig {
-    static let binDir = "\(NSHomeDirectory())/bin"
+    static let binDir = ProcessInfo.processInfo.environment["V2RAYU_TEST_BIN_DIR"] ?? "\(NSHomeDirectory())/bin"
 
     static let reportDir = "\(projectRoot)/Build/tests/reports"
 
@@ -19,7 +19,7 @@ struct CompatibilityTestConfig {
         versionsInRange(
             coreDir: "\(binDir)/xray-core",
             min: "v1.8.0",
-            max: "v26.5.6"
+            max: "v26.12.22"
         )
     }()
 
@@ -27,7 +27,7 @@ struct CompatibilityTestConfig {
         versionsInRange(
             coreDir: "\(binDir)/sing-box",
             min: "v1.12.0",
-            max: "v1.13.12"
+            max: "v1.14.12"
         )
     }()
 

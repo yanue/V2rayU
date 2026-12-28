@@ -2,7 +2,7 @@
 """
 download-cores.py — Download core binaries for compatibility testing.
 
-Downloads xray-core (v1.8.0 ~ v26.5.6) and sing-box (v1.12.0 ~ v1.13.12)
+Downloads xray-core (v1.8.0 ~ v26.12.22) and sing-box (v1.12.0 ~ v1.14.12)
 from GitHub Releases into Build/tests/bin/.
 
 Respects http_proxy / https_proxy / ALL_PROXY / all_proxy environment variables.
@@ -40,9 +40,9 @@ else:
     sys.exit(1)
 
 XRAY_MIN = "v1.8.0"
-XRAY_MAX = "v26.5.6"
+XRAY_MAX = "v26.12.22"
 SINGBOX_MIN = "v1.12.0"
-SINGBOX_MAX = "v1.13.13"
+SINGBOX_MAX = "v1.14.12"
 
 GITHUB_API = "https://api.github.com"
 REQUESTS_PER_PAGE = 30   # smaller page size to avoid 504 on large repos
@@ -302,6 +302,8 @@ def _known_singbox_tags(min_tag: str, max_tag: str) -> List[str]:
         "v1.13.0", "v1.13.1", "v1.13.2", "v1.13.3", "v1.13.4", "v1.13.5",
         "v1.13.6", "v1.13.7", "v1.13.8", "v1.13.9", "v1.13.10", "v1.13.11",
         "v1.13.12", "v1.13.13",
+        "v1.13.14", "v1.13.15", "v1.13.16", "v1.13.18", "v1.13.19", "v1.13.20", "v1.13.21",
+        *(f"v1.14.{patch}" for patch in range(13)),
     ]
     return [t for t in known if version_in_range(t, min_tag, max_tag)]
 
@@ -339,7 +341,7 @@ def get_cached_or_fetch_tags(repo: str, min_tag: str, max_tag: str, use_releases
                               cache_key: str) -> List[str]:
     cache = load_tag_cache()
     cached = cache.get(cache_key)
-    if cached and isinstance(cached, list) and len(cached) > 0:
+    if isinstance(cached, list) and max_tag in cached:
         print(f"  Using cached {len(cached)} tags for {cache_key}")
         return cached
 

@@ -1,5 +1,17 @@
 # V2rayU 跨版本兼容性测试系统设计
 
+## 本机回环矩阵
+
+先运行 `python3 Build/tests/download-cores.py`，并安装应用自带的 sing-box 作为回环服务端。随后执行：
+
+```bash
+TEST_RUNNER_V2RAYU_LOOPBACK=1 TEST_RUNNER_V2RAYU_TEST_BIN_DIR="$PWD/Build/tests/bin" \
+  xcodebuild test -project V2rayU.xcodeproj -scheme V2rayU -destination 'platform=macOS' \
+  -only-testing:V2rayUTests/CoreLoopbackTests
+```
+
+只测试目录中存在的版本，缺少任一内核族或版本目录内缺少可执行文件会失败。Swift 生成测试节点、组合出站和路由，Python 使用临时端口替换监听器和服务器端口，探测指向本机。通过 HTTP 响应和上游日志检查 VMess、VLESS、Trojan、Shadowsocks、SOCKS、两跳链路和负载均衡；Xray 另测 HTTP 出站和阻断，sing-box 另执行 TUN `check`。不会启动 TUN、修改系统代理或使用订阅节点转发流量。真实 TUN 联网需单独运行 `TunCompatibilityTests/testTunRuntimeConnectivity`。
+
 ## 1. 概述
 
 本系统旨在解决 Xray-core 和 sing-box 的多个历史版本与用户配置的兼容性问题。通过自动化测试覆盖所有显著变更的版本，确保 V2rayU 生成的配置能在对应核心版本上正常运行。
@@ -15,15 +27,15 @@
 
 ### Xray-core
 
-从 `v1.8.0` 到 `v26.5.6`，包含所有稳定版（非 draft、非 prerelease）。
+从 `v1.8.0` 到 `v26.12.22`，包含所有稳定版（非 draft、非 prerelease）。
 
 版本线分为两个阶段：
 - **旧语义版本**：v1.8.0 ~ v1.8.24（major=1 系列）
-- **日历版本**：v24.9.30 ~ v26.5.6（major>=24 系列）
+- **日历版本**：v24.9.30 ~ v26.12.22（major>=24 系列）
 
 ### sing-box
 
-从 `v1.12.0` 到 `v1.13.12`，包含所有稳定版。
+从 `v1.12.0` 到 `v1.14.12`，包含所有稳定版。
 
 ## 3. 系统架构
 
@@ -41,7 +53,7 @@
   v1.8.0/              v1.12.0/
   v1.8.1/              v1.12.1/
   ...                  ...
-  v26.5.6/             v1.13.12/
+  v26.12.22/             v1.14.12/
 
                │
                ▼
@@ -82,8 +94,8 @@
 
 | 核心 | 最低版本 | 最高版本 | 版本格式 |
 |------|---------|---------|---------|
-| Xray-core | v1.8.0 | v26.5.6 | `v{major}.{minor}.{patch}` |
-| sing-box | v1.12.0 | v1.13.12 | `v{major}.{minor}.{patch}` |
+| Xray-core | v1.8.0 | v26.12.22 | `v{major}.{minor}.{patch}` |
+| sing-box | v1.12.0 | v1.14.12 | `v{major}.{minor}.{patch}` |
 
 **下载目录结构**：
 ```
@@ -145,8 +157,8 @@ func testCoreBinaryPath(version: String, mode: CoreType) -> String {
     "osVersion": "macOS 15.x"
   },
   "coreVersions": {
-    "xray": ["v1.8.0", "v1.8.1", ..., "v26.5.6"],
-    "singbox": ["v1.12.0", ..., "v1.13.12"]
+    "xray": ["v1.8.0", "v1.8.1", ..., "v26.12.22"],
+    "singbox": ["v1.12.0", ..., "v1.14.12"]
   },
   "profiles": [
     {
