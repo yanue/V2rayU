@@ -115,8 +115,6 @@ class CoreConfigHandler {
         guard !resolvedGroups.isEmpty else { return nil }
 
         let decisions = allProfiles.map { $0.resolveCoreCompatibility() }
-        let warningMessage = decisions.compactMap { $0.warningMessage }.joined(separator: "\n\n")
-        let canLaunch = decisions.allSatisfy { $0.canLaunch }
         let coreType: CoreType
 
         if !forceSingboxProfileUUIDs.isEmpty {
@@ -129,13 +127,24 @@ class CoreConfigHandler {
             coreType = .XrayCore
         }
 
+        let checked = Self.validateCombination(allProfiles, decisions: decisions, coreType: coreType)
+        let warningMessage = checked.compactMap(\.warningMessage).joined(separator: "\n\n")
         return CombinedConfigResolved(
             combination: validCombination,
             groups: resolvedGroups,
             coreType: coreType,
             warningMessage: warningMessage.isEmpty ? nil : warningMessage,
-            canLaunch: canLaunch
+            canLaunch: checked.allSatisfy(\.canLaunch)
         )
+    }
+
+    static func validateCombination(_ profiles: [ProfileEntity], decisions: [XrayCoreCompatibilityDecision], coreType: CoreType) -> [XrayCoreCompatibilityDecision] {
+        zip(profiles, decisions).map { profile, decision in
+            guard decision.canLaunch, decision.coreType != coreType else { return decision }
+            var selected = profile
+            selected.coreType = coreType == .SingBox ? .singbox : .xray
+            return selected.resolveCoreCompatibility()
+        }
     }
 
     public func toJSON(combination resolved: CombinedConfigResolved, tunMode: Bool = false, bindInterface: String? = nil) -> String {

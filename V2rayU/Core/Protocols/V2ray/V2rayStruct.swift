@@ -23,9 +23,8 @@ struct V2rayStruct: Codable {
 }
 
 extension V2rayStruct {
-    func toJSON() -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+    func toJSON(version: XrayVersion? = XrayCompatibilityResolver.currentVersion()) -> String {
+        let encoder = xrayConfigEncoder(version: version)
         guard let jsonData = try? encoder.encode(self),
               let jsonString = String(data: jsonData, encoding: .utf8) else {
             return "{}"

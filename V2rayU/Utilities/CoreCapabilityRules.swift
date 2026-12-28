@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 enum XrayCapabilityKind: String, CaseIterable, Codable {
     case inboundProtocol = "Inbound"
@@ -645,7 +646,7 @@ enum XraySupportCatalog {
         XrayCapabilityDefinition(key: "inbound.mixed", displayName: "Mixed (HTTP+SOCKS) inbound", kind: .inboundProtocol, rule: .supported(note: "Xray-core 官方入站协议列表未列出 mixed 类型，但代码实现自 v24.12.31 起以 socks 别名形式支持（commit 5af9068）。经 Build/tests/test-mixed-inbound.sh 批量测试验证：v1.8.4～v24.12.18 报 unknown config id: mixed，v24.12.31+ 正常接受。", calendarMin: XrayVersion(24, 12, 31)), docsPath: nil),
 
         // MARK: Outbound protocols
-        XrayCapabilityDefinition(key: "outbound.blackhole", displayName: "Blackhole outbound", kind: .outboundProtocol, rule: .supported(note: "当前官方出站协议列表可见。"), docsPath: "/config/outbounds/blackhole.html"),
+        XrayCapabilityDefinition(key: "outbound.blackhole", displayName: "Blackhole outbound", kind: .outboundProtocol, rule: .supported(note: "26.12.22 起生成 freedom + firewall 阻断规则。"), docsPath: "/config/outbounds/blackhole.html"),
         XrayCapabilityDefinition(key: "outbound.dns", displayName: "DNS outbound", kind: .outboundProtocol, rule: .supported(note: "当前官方出站协议列表可见。"), docsPath: "/config/outbounds/dns.html"),
         XrayCapabilityDefinition(key: "outbound.freedom", displayName: "Freedom outbound", kind: .outboundProtocol, rule: .supported(note: "当前官方出站协议列表可见。"), docsPath: "/config/outbounds/freedom.html"),
         XrayCapabilityDefinition(key: "outbound.http", displayName: "HTTP outbound", kind: .outboundProtocol, rule: .supported(note: "当前官方出站协议列表可见。"), docsPath: "/config/outbounds/http.html"),
@@ -656,6 +657,7 @@ enum XraySupportCatalog {
         XrayCapabilityDefinition(key: "outbound.vless", displayName: "VLESS outbound", kind: .outboundProtocol, rule: .supported(note: "当前官方出站协议列表可见。"), docsPath: "/config/outbounds/vless.html"),
         XrayCapabilityDefinition(key: "outbound.vmess", displayName: "VMess outbound", kind: .outboundProtocol, rule: .supported(note: "当前官方出站协议列表可见。"), docsPath: "/config/outbounds/vmess.html"),
         XrayCapabilityDefinition(key: "outbound.vless.encryption", displayName: "VLESS Encryption（encryption 非 none）", kind: .outboundProtocol, rule: .supported(note: "VLESS Encryption（ML-KEM-768 抗量子加密，如 mlkem768x25519plus...）由 Xray-core v25.8.29 首次引入（PR #5067），v25.8.31 调整了 1-RTT padding 参数格式，按 v25.8.31 作为最低版本；旧语义版本不支持。sing-box 不支持 VLESS Encryption，不能回退。", legacyMin: XrayVersion(9, 9, 9), calendarMin: XrayVersion(25, 8, 31)), docsPath: "/config/outbounds/vless.html"),
+        XrayCapabilityDefinition(key: "outbound.plaintext", displayName: "公网明文 VLESS/Trojan 或无加密 VMess/Shadowsocks", kind: .outboundProtocol, rule: .removed(note: "请使用 TLS、REALITY、VLESS Encryption 或与服务端匹配的加密方式。", removedAt: XrayVersion(26, 7, 11)), docsPath: nil),
         XrayCapabilityDefinition(key: "outbound.vmess.alterId", displayName: "VMess alterId > 0（旧版 MD5 认证）", kind: .outboundProtocol, rule: .removed(note: "Xray-core 自 v1.8.12 起移除了 Legacy VMess alterId（旧版 MD5 认证），仅支持 AEAD（alterId = 0）。如需使用 alterId > 0，请使用 v1.8.5 或更早版本。", legacyMin: XrayVersion(1, 8, 5), removedAt: XrayVersion(1, 8, 12)), docsPath: nil),
         XrayCapabilityDefinition(key: "outbound.anytls", displayName: "AnyTLS outbound", kind: .outboundProtocol, rule: XraySupportRule(status: .unsupported, legacyMin: nil, calendarMin: nil, removedAt: nil, note: "V2rayU 当前未实现 Xray-core AnyTLS outbound 配置生成；按 capability rule 自动选择 sing-box。"), docsPath: nil),
         XrayCapabilityDefinition(key: "outbound.naive", displayName: "Naive outbound", kind: .outboundProtocol, rule: XraySupportRule(status: .unsupported, legacyMin: nil, calendarMin: nil, removedAt: nil, note: "Xray-core/V2rayU 当前没有 naive outbound 配置生成；按 capability rule 自动选择 sing-box。"), docsPath: nil),
@@ -1109,10 +1111,10 @@ enum SingboxFallbackResolver {
 
 enum XrayCompatibilityResolver {
     private static let capabilityRulesNotice = "当前兼容判定优先使用本地功能支持规则配置；若本地未提供，则回退到内置 Swift 默认值。"
-    private static let defaultLatestReviewedCalendarVersion = XrayVersion(26, 3, 27)
+    private static let defaultLatestReviewedCalendarVersion = XrayVersion(26, 12, 22)
 
     static func currentVersion() -> XrayVersion? {
-        XrayVersion(getCoreVersion())
+        V2rayOutboundHandler.testCoreVersionOverride ?? XrayVersion(getCoreVersion())
     }
 
     private static func latestReviewedCalendarVersion() -> XrayVersion {
@@ -1152,6 +1154,12 @@ enum XrayCompatibilityResolver {
         let shortVersion = getCoreShortVersion()
         let forwardNotice = forwardCompatibilityNotice(for: version)
         let issues = xrayIssues(for: profile, version: version)
+
+        if let issue = issues.first(where: { $0.capability.key == "outbound.plaintext" && $0.isBlocking }) {
+            return XrayCoreCompatibilityDecision(coreType: .XrayCore,
+                warningMessage: issue.message + "\n为避免明文传输，Auto 不会自动切换内核。请检查节点加密设置。",
+                issues: issues, canLaunch: false)
+        }
 
         if issues.isEmpty {
             return XrayCoreCompatibilityDecision(coreType: .XrayCore, warningMessage: nil, issues: [], canLaunch: true)
@@ -1223,8 +1231,51 @@ enum XrayCompatibilityResolver {
         return XrayCoreCompatibilityDecision(coreType: .SingBox, warningMessage: nil, issues: [], canLaunch: true)
     }
 
+    private static func isPrivateServer(_ address: String, version: XrayVersion) -> Bool {
+        let host = address.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        let legacy = version < XrayVersion(26, 10, 31)
+        if let ipv6 = IPv6Address(host) {
+            if let mapped = ipv6.asIPv4 { return isPrivateServer(mapped.debugDescription, version: version) }
+            let bytes = ipv6.rawValue
+            return ipv6.isLoopback || ipv6.isLinkLocal || bytes[0] & 0xfe == 0xfc ||
+                (legacy && (ipv6.isMulticast || bytes.allSatisfy { $0 == 0 }))
+        }
+        if let ipv4 = IPv4Address(host) {
+            let bytes = ipv4.rawValue
+            switch (bytes[0], bytes[1], bytes[2]) {
+            case (10, _, _), (127, _, _), (169, 254, _), (172, 16...31, _), (192, 168, _): return true
+            case (0, _, _), (100, 64...127, _), (192, 0, 0), (192, 0, 2), (192, 88, 99),
+                 (198, 18...19, _), (198, 51, 100), (203, 0, 113), (224..., _, _): return legacy
+            default: return false
+            }
+        }
+        let domain = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if domain.range(of: #"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"#, options: .regularExpression) != nil { return true }
+        return ["lan", "localdomain", "example", "invalid", "localhost", "test", "local", "home.arpa", "internal"].contains {
+            domain == $0 || domain.hasSuffix("." + $0)
+        }
+    }
+
+    static func plaintextIssue(for profile: ProfileEntity, version: XrayVersion?) -> XrayCompatibilityIssue? {
+        guard let version, let definition = XraySupportCatalog.capability(forKey: "outbound.plaintext"),
+              let removedAt = definition.rule.removedAt, version >= removedAt else { return nil }
+        switch profile.protocol {
+        case .vless, .trojan:
+            guard profile.security == .none, !profile.usesVlessEncryption,
+                  !isPrivateServer(profile.address, version: version) else { return nil }
+        case .vmess:
+            guard ["none", "zero"].contains(profile.encryption.lowercased()) else { return nil }
+        case .shadowsocks:
+            guard ["none", "plain"].contains(profile.encryption.lowercased()) else { return nil }
+        default: return nil
+        }
+        return XraySupportCatalog.evaluate(definition: definition, version: version)
+    }
+
     private static func xrayIssues(for profile: ProfileEntity, version: XrayVersion?) -> [XrayCompatibilityIssue] {
         var issues: [XrayCompatibilityIssue] = []
+
+        if let issue = plaintextIssue(for: profile, version: version) { issues.append(issue) }
 
         if let definition = XraySupportCatalog.definition(forOutbound: profile.protocol),
            let issue = XraySupportCatalog.evaluate(definition: definition, version: version) {

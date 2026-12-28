@@ -19,8 +19,7 @@ import Foundation
  */
 
 class V2rayOutboundHandler {
-    /// 测试覆盖：设置后替代 getCoreVersion() 用于证书校验决策
-    nonisolated(unsafe) static var testCoreVersionOverride: XrayVersion?
+    @TaskLocal static var testCoreVersionOverride: XrayVersion?
 
     private(set) var profile: ProfileModel
     // server
@@ -321,7 +320,7 @@ class V2rayOutboundHandler {
     //   指纹为空时不下发任何字段——此类节点应已被兼容判定路由到 sing-box，万一仍走到 Xray 则按严格校验运行。
     private func applyCertVerification(to tls: inout TlsSettings) {
         guard profile.allowInsecure else { return }
-        let version = Self.testCoreVersionOverride ?? XrayVersion(getCoreVersion())
+        let version = XrayCompatibilityResolver.currentVersion()
         if xrayRequiresPinnedCert(version: version) {
             let pin = profile.pinnedPeerCertSha256.trimmingCharacters(in: .whitespacesAndNewlines)
             if !pin.isEmpty {

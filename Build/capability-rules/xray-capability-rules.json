@@ -1,8 +1,19 @@
 {
   "schema_version": 4,
   "core": "xray",
-  "latest_reviewed_version": "26.3.27",
+  "latest_reviewed_version": "26.12.22",
   "capabilities": [
+    {
+      "key": "outbound.plaintext",
+      "display_name": "公网明文 VLESS/Trojan 或无加密 VMess/Shadowsocks",
+      "kind": "Outbound",
+      "docs_path": null,
+      "rule": {
+        "type": "removed",
+        "removed_at": "26.7.11",
+        "note": "请使用 TLS、REALITY、VLESS Encryption 或与服务端匹配的加密方式。"
+      }
+    },
     {
       "key": "inbound.tunnel",
       "display_name": "Tunnel (dokodemo-door) inbound",
@@ -134,7 +145,7 @@
       "docs_path": "/config/outbounds/blackhole.html",
       "rule": {
         "type": "supported",
-        "note": "当前官方出站协议列表可见。"
+        "note": "26.12.22 起生成 freedom + firewall 阻断规则。"
       }
     },
     {

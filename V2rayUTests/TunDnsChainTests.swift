@@ -294,7 +294,7 @@ import Testing
         #expect(sockopt(freedom)?["interface"] as? String == iface)
         #expect(sockopt(freedom)?["domainStrategy"] == nil)
 
-        let blackhole = try #require(outbounds(config).first { $0["protocol"] as? String == "blackhole" })
+        let blackhole = try #require(outbounds(config).first { $0["tag"] as? String == "block" })
         #expect(sockopt(blackhole) == nil)
     }
 

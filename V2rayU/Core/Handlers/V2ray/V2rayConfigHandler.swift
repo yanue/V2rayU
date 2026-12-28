@@ -467,12 +467,12 @@ class V2rayConfigHandler {
 
     /// UseIPv4v6 自 Xray v1.8.6 起支持（IPv6-only 服务器可回退 IPv6），更早版本用 UseIPv4。
     private func xrayProxyDomainStrategy() -> String {
-        guard let version = XrayVersion(getCoreVersion()) else { return "UseIPv4" }
+        guard let version = XrayCompatibilityResolver.currentVersion() else { return "UseIPv4" }
         return version >= XrayVersion(1, 8, 6) ? "UseIPv4v6" : "UseIPv4"
     }
 
     private func xraySupportsMixedProtocol() -> Bool {
-        guard let version = XrayVersion(getCoreVersion()) else {
+        guard let version = XrayCompatibilityResolver.currentVersion() else {
             return false
         }
         return version >= XrayVersion(24, 12, 31)
@@ -482,7 +482,7 @@ class V2rayConfigHandler {
     /// 主混合端口生成的是 socks 入站，不依赖 mixed 别名；原来按 v24.12.31 判断，
     /// 中间版本会退回独立 HTTP + SOCKS 端口，而系统代理仍指向混合端口，导致 HTTP 代理连不上 (#1649)
     private func xraySocksInboundAcceptsHttp() -> Bool {
-        guard let version = XrayVersion(getCoreVersion()) else {
+        guard let version = XrayCompatibilityResolver.currentVersion() else {
             return false
         }
         return version >= XrayVersion(1, 8, 24)
@@ -568,7 +568,10 @@ class V2rayConfigHandler {
                 let balancerTag = "combo-balancer-\(groupIndex)"
                 rule.outboundTag = nil
                 rule.balancerTag = balancerTag
-                let strat = resolved.combination.balancerStrategy.isEmpty ? "roundRobin" : resolved.combination.balancerStrategy
+                var strat = resolved.combination.balancerStrategy.isEmpty ? "roundRobin" : resolved.combination.balancerStrategy
+                if strat == "roundRobin", let version = XrayCompatibilityResolver.currentVersion(), version < XrayVersion(1, 8, 7) {
+                    strat = "random"
+                }
                 balancers.append(V2rayRoutingBalancer(
                     selector: outboundTags,
                     strategy: V2rayRoutingBalancerStrategy(type: strat),

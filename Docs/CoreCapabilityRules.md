@@ -1,5 +1,13 @@
 # Xray 功能支持规则（Capability Rules）
 
+## 2026-12 出站与 DNS 兼容性
+
+26.12.22 起 `block` 标签改用 `freedom.firewall` 的无条件 `block` 动作，保留原 `blackhole` 的 HTTP 回复、零延迟和禁用日志行为。
+
+- Xray [#6303](https://github.com/XTLS/Xray-core/pull/6303)（26.7.11 起）：公网 VLESS（无 VLESS Encryption）与 Trojan 需要传输加密；VMess `none/zero` 不再按原语义工作，Shadowsocks `none/plain` 不再接受。`outbound.plaintext` 仅对这些组合生效，Auto 和指定 Xray 时均阻止不兼容配置，避免静默切换到明文传输。私有域名与私有 IP 例外只适用于 VLESS/Trojan；26.10.31 起 IP 例外缩小到私网、回环和链路本地单播。
+- Xray [#7505](https://github.com/XTLS/Xray-core/pull/7505)（26.12.22 起）：生成配置时把 VMess/VLESS 的 `vnext` 和 Shadowsocks/Trojan/SOCKS/HTTP 的 `servers` 改为扁平 `settings`。每个生成的出站对应一个节点，组合配置逐项转换。旧版保留嵌套结构，不限制协议本身。
+- sing-box [迁移说明](https://github.com/SagerNet/sing-box/blob/v1.14.12/docs/migration.md)：1.13 起使用 `reject` 替代 `block`；1.14 起必须使用类型化 DNS 服务器，普通和 TUN 配置均省略已弃用的 `dns.independent_cache`。Shadowsocks `plain` 映射为 `none`，不改写存储的节点。
+
 本文件改为**严格区分三类信息**：
 
 1. **当前官方文档主列表**里明确列出的功能

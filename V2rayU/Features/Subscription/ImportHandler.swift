@@ -68,7 +68,7 @@ func importFromJson(json: String) -> ProfileEntity? {
         let proxyProtocols = Set(["vmess", "vless", "trojan", "shadowsocks", "hysteria2", "anytls", "naive", "tuic", "wireguard"])
         guard let proxyOutbound = outbounds.first(where: {
             let proto = ($0["protocol"] as? String) ?? ($0["type"] as? String)
-            return proto.map { proxyProtocols.contains($0.lowercased()) } ?? false
+            return ($0["protocol"] as? String)?.lowercased() == "socks" || (proto.map { proxyProtocols.contains($0.lowercased()) } ?? false)
         }),
         let protocolStr = (proxyOutbound["protocol"] as? String) ?? (proxyOutbound["type"] as? String) else {
             return nil
@@ -86,55 +86,31 @@ private func parseOutboundToProfile(protocolStr: String, outbound: [String: Any]
     var profile = ProfileEntity()
 
     switch protocolStr.lowercased() {
-    case "vmess":
-        profile.protocol = .vmess
-        if let settings = outbound["settings"] as? [String: Any],
-           let vmess = settings["vnext"] as? [[String: Any]],
-           let first = vmess.first {
-            profile.address = first["address"] as? String ?? ""
-            profile.port = first["port"] as? Int ?? 0
-            if let users = first["users"] as? [[String: Any]],
-               let firstUser = users.first {
-                profile.password = firstUser["id"] as? String ?? ""
-                profile.alterId = firstUser["alterId"] as? Int ?? 0
-                profile.encryption = firstUser["security"] as? String ?? "auto"
-            }
-        }
-
-    case "vless":
-        profile.protocol = .vless
-        if let settings = outbound["settings"] as? [String: Any],
-           let vnext = settings["vnext"] as? [[String: Any]],
-           let first = vnext.first {
-            profile.address = first["address"] as? String ?? ""
-            profile.port = first["port"] as? Int ?? 0
-            if let users = first["users"] as? [[String: Any]],
-               let firstUser = users.first {
-                profile.password = firstUser["id"] as? String ?? ""
-                profile.flow = firstUser["flow"] as? String ?? ""
-                profile.encryption = firstUser["encryption"] as? String ?? "none"
-            }
-        }
-
-    case "trojan":
-        profile.protocol = .trojan
-        if let settings = outbound["settings"] as? [String: Any],
-           let servers = settings["servers"] as? [[String: Any]],
-           let first = servers.first {
-            profile.address = first["address"] as? String ?? ""
-            profile.port = first["port"] as? Int ?? 0
-            profile.password = first["password"] as? String ?? ""
-        }
-
-    case "shadowsocks":
-        profile.protocol = .shadowsocks
-        if let settings = outbound["settings"] as? [String: Any],
-           let servers = settings["servers"] as? [[String: Any]],
-           let first = servers.first {
-            profile.address = first["address"] as? String ?? ""
-            profile.port = first["port"] as? Int ?? 0
-            profile.password = first["password"] as? String ?? ""
-            profile.encryption = first["method"] as? String ?? ""
+    case "vmess", "vless", "trojan", "shadowsocks", "socks":
+        guard let settings = outbound["settings"] as? [String: Any],
+              let proto = V2rayProtocolOutbound(rawValue: protocolStr.lowercased()) else { return nil }
+        let key = proto == .vmess || proto == .vless ? "vnext" : "servers"
+        let server = (settings[key] as? [[String: Any]])?.first ?? settings
+        let user = (server["users"] as? [[String: Any]])?.first ?? server
+        guard let address = server["address"] as? String, let port = server["port"] as? Int else { return nil }
+        profile.protocol = proto
+        profile.address = address
+        profile.port = port
+        switch proto {
+        case .vmess:
+            profile.password = user["id"] as? String ?? ""
+            profile.alterId = user["alterId"] as? Int ?? 0
+            profile.encryption = user["security"] as? String ?? "auto"
+        case .vless:
+            profile.password = user["id"] as? String ?? ""
+            profile.flow = user["flow"] as? String ?? ""
+            profile.encryption = user["encryption"] as? String ?? "none"
+        case .socks:
+            profile.host = user["user"] as? String ?? ""
+            profile.password = user["pass"] as? String ?? ""
+        default:
+            profile.password = server["password"] as? String ?? ""
+            if proto == .shadowsocks { profile.encryption = server["method"] as? String ?? "" }
         }
 
     case "hysteria2":

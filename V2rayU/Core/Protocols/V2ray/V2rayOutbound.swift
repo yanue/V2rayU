@@ -10,6 +10,30 @@ import Foundation
 
 protocol V2rayOutboundSettings: Codable {}
 
+private let modernOutboundKey = CodingUserInfoKey(rawValue: "xray.modernOutbound")!
+
+func xrayConfigEncoder(version: XrayVersion?) -> JSONEncoder {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+    encoder.userInfo[modernOutboundKey] = version.map { $0 >= XrayVersion(26, 12, 22) } ?? false
+    return encoder
+}
+
+private struct FlatServer<User: Encodable>: Encodable {
+    let address: String
+    let port: Int
+    let user: User?
+
+    enum CodingKeys: String, CodingKey { case address, port }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(address, forKey: .address)
+        try container.encode(port, forKey: .port)
+        try user?.encode(to: encoder)
+    }
+}
+
 // MARK: - Protocol Definitions
 enum V2rayProtocolOutbound: String, Codable, CaseIterable, Identifiable {
     case trojan, vmess, vless, shadowsocks, socks, dns, http, blackhole, freedom, anytls, naive, tuic, wireguard
@@ -76,11 +100,23 @@ final class V2rayOutbound: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
 
         try container.encodeIfPresent(sendThrough, forKey: .sendThrough)
-        try container.encode(`protocol`, forKey: .`protocol`)
+        let modern = encoder.userInfo[modernOutboundKey] as? Bool == true
+        let block = modern && `protocol` == .blackhole
+        try container.encode(block ? V2rayProtocolOutbound.freedom : `protocol`, forKey: .`protocol`)
         try container.encodeIfPresent(tag, forKey: .tag)
         try container.encodeIfPresent(streamSettings, forKey: .streamSettings)
         try container.encodeIfPresent(proxySettings, forKey: .proxySettings)
         try container.encodeIfPresent(mux, forKey: .mux)
+
+        if block {
+            let reply = (settings as? V2rayOutboundBlackhole)?.response.type ?? "none"
+            try container.encode(BlockSettings(firewall: [.init(reply: .init(type: reply))]), forKey: .settings)
+            return
+        }
+        if modern, let flat = flatSettings {
+            try container.encode(flat, forKey: .settings)
+            return
+        }
 
         // Dynamically encode settings based on protocol
         switch settings {
@@ -101,9 +137,24 @@ final class V2rayOutbound: Codable {
 }
 
 extension V2rayOutbound {
-    func toJSON() -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+    private var flatSettings: (any Encodable)? {
+        switch settings {
+        case let value as V2rayOutboundVMess:
+            return value.vnext.first.map { FlatServer(address: $0.address, port: $0.port, user: $0.users.first) }
+        case let value as V2rayOutboundVLess:
+            return value.vnext.first.map { FlatServer(address: $0.address, port: $0.port, user: $0.users.first) }
+        case let value as V2rayOutboundSocks:
+            return value.servers.first.map { FlatServer(address: $0.address, port: $0.port, user: $0.users?.first) }
+        case let value as V2rayOutboundHttp:
+            return value.servers.first.map { FlatServer(address: $0.address, port: $0.port, user: $0.users.first) }
+        case let value as V2rayOutboundTrojan: return value.servers.first
+        case let value as V2rayOutboundShadowsocks: return value.servers.first
+        default: return nil
+        }
+    }
+
+    func toJSON(version: XrayVersion? = XrayCompatibilityResolver.currentVersion()) -> String {
+        let encoder = xrayConfigEncoder(version: version)
         guard let jsonData = try? encoder.encode(self),
               let jsonString = String(data: jsonData, encoding: .utf8) else {
             return "{}"
@@ -127,6 +178,16 @@ struct V2rayOutboundBlackhole: V2rayOutboundSettings {
 
 struct V2rayOutboundBlackholeResponse: Codable {
     var type: String = "http" // none | http - Blackhole 会发回一个简单的 HTTP 403 数据包，然后关闭连接。
+}
+
+private struct BlockSettings: Encodable {
+    struct Rule: Encodable {
+        let action = "block"
+        let delay = 0
+        let logLevel = "none"
+        let reply: V2rayOutboundBlackholeResponse
+    }
+    let firewall: [Rule]
 }
 
 // Freedom
