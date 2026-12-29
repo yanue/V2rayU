@@ -328,6 +328,10 @@ actor AppInstaller: NSObject {
             logger.info("install failed, skip writing version marker")
             return false
         }
+        // install.sh 会用 App 自带内核覆盖已安装内核（含运行中的自动重装），
+        // 必须丢弃旧版本缓存, 否则会按被覆盖前的版本生成配置 (#1715)
+        clearCoreVersionCache()
+        clearSingboxVersionCache()
         // 安装成功后写入版本标记，下次启动时跳过安装
         let markerFile = AppHomePath + "/.installed_version"
         try? appVersion.write(toFile: markerFile, atomically: true, encoding: .utf8)

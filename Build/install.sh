@@ -83,8 +83,42 @@ sudo chown root:wheel "$APP_BIN_ROOT/update-singbox.sh"
 sudo chmod 755 "$APP_BIN_ROOT/update-singbox.sh"
 
 # bin 文件 (xray-core, sing-box)
-sudo rm -rf "$APP_BIN_ROOT/bin/"
-sudo cp -rf ./bin/ "$APP_BIN_ROOT/bin/"
+# 已安装内核比 App 自带的新（用户在应用内更新过）时保留，避免升级/自动重装把内核降回旧版 (#1715)
+core_version() {
+    # $1: 内核文件, $2: version 子命令输出的第一行中版本号所在字段
+    [ -f "$1" ] && [ -x "$1" ] && [ ! -L "$1" ] || return 0
+    sudo -u "$USERNAME" -- "$1" version 2>/dev/null | head -n 1 | awk -v f="$2" '{print $f}' | sed 's/^v//'
+}
+newer_than() {
+    # $1 > $2 时返回 0
+    awk -v installed="$1" -v bundled="$2" 'BEGIN {
+        if (installed !~ /^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$/ || bundled !~ /^[0-9]+\.[0-9]+\.[0-9]+([-+].*)?$/) exit 1
+        split(installed, old, /\./); split(bundled, packageVersion, /\./)
+        for (part = 1; part <= 3; part++) {
+            difference = old[part] - packageVersion[part]
+            if (difference != 0) exit (difference < 0)
+        }
+        exit 1
+    }'
+}
+stage="$(mktemp -d "$APP_BIN_ROOT/.install.XXXXXX")" || exit 1
+cp -R ./bin "$stage/bin" || exit 1
+for core in "xray-core/xray-arm64:2" "xray-core/xray-64:2" "sing-box/sing-box-arm64:3" "sing-box/sing-box-64:3"; do
+    rel="${core%%:*}"
+    field="${core##*:}"
+    installed_ver="$(core_version "$APP_BIN_ROOT/bin/$rel" "$field")"
+    bundled_ver="$(core_version "./bin/$rel" "$field")"
+    if newer_than "$installed_ver" "$bundled_ver"; then
+        echo "keep installed $rel $installed_ver (bundled $bundled_ver)"
+        cp -f "$APP_BIN_ROOT/bin/$rel" "$stage/bin/$rel" || exit 1
+    fi
+done
+mv "$APP_BIN_ROOT/bin" "$stage/previous" || exit 1
+if ! mv "$stage/bin" "$APP_BIN_ROOT/bin"; then
+    mv "$stage/previous" "$APP_BIN_ROOT/bin"
+    exit 1
+fi
+rm -rf "$stage"
 
 # ====== 清理旧版残留（从 ~/.V2rayU 迁移到 /usr/local/v2rayu）======
 rm -rf "$APP_HOME_DIR/V2rayUTool"

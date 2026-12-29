@@ -55,6 +55,7 @@ func getCoreShortVersion(refresh: Bool = false) -> String {
 
 func getCoreVersion(refresh: Bool = false) -> String {
     coreVersionCacheLock.lock()
+    if refresh { cachedCoreVersion = nil }
     if !refresh, let cachedCoreVersion {
         coreVersionCacheLock.unlock()
         return cachedCoreVersion
@@ -63,11 +64,8 @@ func getCoreVersion(refresh: Bool = false) -> String {
 
     let resolvedVersion: String
     guard FileManager.default.fileExists(atPath: xrayCoreFile) else {
-        resolvedVersion = "Not Found"
-        coreVersionCacheLock.lock()
-        cachedCoreVersion = resolvedVersion
-        coreVersionCacheLock.unlock()
-        return resolvedVersion
+        // 不缓存: 安装/更新内核后下次调用重新读取
+        return "Not Found"
     }
     if let output = shell(launchPath: xrayCoreFile, arguments: ["version"]) {
         let lines = output.split(separator: "\n")
@@ -80,9 +78,13 @@ func getCoreVersion(refresh: Bool = false) -> String {
         resolvedVersion = "Unknown"
     }
 
-    coreVersionCacheLock.lock()
-    cachedCoreVersion = resolvedVersion
-    coreVersionCacheLock.unlock()
+    // 只缓存能解析出版本号的结果; 读取失败（shell 出错返回空串等）下次重试,
+    // 避免一次失败让整个运行期都按错误版本生成配置 (#1715)
+    if XrayVersion(resolvedVersion) != nil {
+        coreVersionCacheLock.lock()
+        cachedCoreVersion = resolvedVersion
+        coreVersionCacheLock.unlock()
+    }
     return resolvedVersion
 }
 
@@ -105,6 +107,7 @@ func getSingboxVersion(refresh: Bool = false) -> String {
     }
 
     singboxVersionCacheLock.lock()
+    if refresh { cachedSingboxVersion = nil }
     if !refresh, let cachedSingboxVersion {
         singboxVersionCacheLock.unlock()
         return cachedSingboxVersion
@@ -114,11 +117,8 @@ func getSingboxVersion(refresh: Bool = false) -> String {
     let singboxFile = getCoreFile(mode: .SingBox)
     let resolvedVersion: String
     guard FileManager.default.fileExists(atPath: singboxFile) else {
-        resolvedVersion = "Not Found"
-        singboxVersionCacheLock.lock()
-        cachedSingboxVersion = resolvedVersion
-        singboxVersionCacheLock.unlock()
-        return resolvedVersion
+        // 不缓存: 安装/更新内核后下次调用重新读取
+        return "Not Found"
     }
     if let output = shell(launchPath: singboxFile, arguments: ["version"]) {
         let lines = output.split(separator: "\n")
@@ -131,9 +131,13 @@ func getSingboxVersion(refresh: Bool = false) -> String {
         resolvedVersion = "Unknown"
     }
 
-    singboxVersionCacheLock.lock()
-    cachedSingboxVersion = resolvedVersion
-    singboxVersionCacheLock.unlock()
+    // 只缓存能解析出版本号的结果; 读取失败（shell 出错返回空串等）下次重试,
+    // 避免一次失败让整个运行期都按错误版本生成配置 (#1715)
+    if SingboxVersion(resolvedVersion) != nil {
+        singboxVersionCacheLock.lock()
+        cachedSingboxVersion = resolvedVersion
+        singboxVersionCacheLock.unlock()
+    }
     return resolvedVersion
 }
 

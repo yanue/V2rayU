@@ -11,39 +11,39 @@ import Network
 enum SingboxVersionCheck {
     @TaskLocal static var testVersion: String?
 
+    /// 读不到版本时按此版本生成配置（App 自带 sing-box 为 1.13.x）。
+    /// 不能默认当成最新版: 新版才有的字段（如 1.14 的 tun.dns_mode）旧内核会直接报
+    /// unknown field 并退出, TUN 启动失败 (#1715)。
+    static let fallbackVersion = SingboxVersion(1, 13, 0)
+
+    static func current() -> SingboxVersion {
+        if let version = SingboxVersion(getSingboxVersion()) { return version }
+        logger.warning("SingboxVersionCheck: unknown sing-box version, assume \(fallbackVersion)")
+        return fallbackVersion
+    }
+
     static func supportsSniffRuleAction() -> Bool {
-        guard let version = SingboxVersion(getSingboxVersion()) else { return true }
-        return version >= SingboxVersion(1, 11, 0)
+        current() >= SingboxVersion(1, 11, 0)
     }
 
     static func supportsNewDnsFormat() -> Bool {
-        guard let version = SingboxVersion(getSingboxVersion()) else { return true }
-        return version >= SingboxVersion(1, 12, 0)
+        current() >= SingboxVersion(1, 12, 0)
     }
 
     static func geositeRemoved() -> Bool {
-        guard let version = SingboxVersion(getSingboxVersion()) else { return true }
-        return version >= SingboxVersion(1, 12, 0)
+        current() >= SingboxVersion(1, 12, 0)
     }
 
     static func supportsRuleSet() -> Bool {
-        guard let version = SingboxVersion(getSingboxVersion()) else { return true }
-        return version >= SingboxVersion(1, 8, 0)
+        current() >= SingboxVersion(1, 8, 0)
     }
 
     static func blockOutboundRemoved() -> Bool {
-        guard let version = SingboxVersion(getSingboxVersion()) else { return true }
-        return version >= SingboxVersion(1, 13, 0)
-    }
-
-    static func supportsWireGuardEndpoint() -> Bool {
-        guard let version = SingboxVersion(getSingboxVersion()) else { return true }
-        return version >= SingboxVersion(1, 11, 0)
+        current() >= SingboxVersion(1, 13, 0)
     }
 
     static func supportsTunDnsMode() -> Bool {
-        guard let version = SingboxVersion(getSingboxVersion()) else { return true }
-        return version >= SingboxVersion(1, 14, 0)
+        current() >= SingboxVersion(1, 14, 0)
     }
 }
 

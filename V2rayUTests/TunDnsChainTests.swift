@@ -323,4 +323,26 @@ import Testing
             #expect(sockopt(outbound) == nil)
         }
     }
+
+    // MARK: - 内核版本未知时不使用新版字段 (#1715)
+
+    @Test("Unknown sing-box version falls back to bundled baseline, no 1.14-only fields")
+    func unknownSingboxVersionFallsBack() throws {
+        defer { testSingboxVersionOverride = nil }
+        for raw in ["", "Unknown", "Not Found"] {
+            testSingboxVersionOverride = raw
+            #expect(SingboxVersionCheck.current() == SingboxVersionCheck.fallbackVersion)
+            #expect(!SingboxVersionCheck.supportsTunDnsMode())
+            let json = TunConfigHandler.buildTunConfig(plan: TunConfigHandler.DnsPlan(network: nil))
+            let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(json.utf8))
+            #expect(config.inbounds.first?.dns_mode == nil)
+        }
+        testSingboxVersionOverride = "sing-box version 1.13.12"
+        #expect(!SingboxVersionCheck.supportsTunDnsMode())
+        testSingboxVersionOverride = "sing-box version 1.14.11"
+        #expect(SingboxVersionCheck.supportsTunDnsMode())
+        let json = TunConfigHandler.buildTunConfig(plan: TunConfigHandler.DnsPlan(network: nil))
+        let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(json.utf8))
+        #expect(config.inbounds.first?.dns_mode == "disabled")
+    }
 }
