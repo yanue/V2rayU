@@ -152,7 +152,7 @@ struct CombinedConfigListView: View {
             .background(Color.secondary.opacity(0.06))
             .cornerRadius(6)
 
-            if viewModel.profiles.isEmpty {
+            if viewModel.profiles.isEmpty && viewModel.list.isEmpty {
                 Spacer()
                 VStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -210,7 +210,9 @@ struct CombinedConfigListView: View {
         } message: {
             Text(String(localized: .DeleteTip))
         }
-        .task { viewModel.getList() }
+        .onReceive(NotificationCenter.default.publisher(for: NOTIFY_PROFILES_CHANGED).receive(on: DispatchQueue.main)) { _ in
+            viewModel.getList()
+        }
         .onReceive(AppState.shared.$runningCombination.removeDuplicates()) { runningCombination = $0 }
     }
 
@@ -222,7 +224,6 @@ struct CombinedConfigListView: View {
                 performAfterMenuDismiss {
                     Task {
                         await AppState.shared.switchCombination(uuid: item.uuid)
-                        viewModel.getList()
                     }
                 }
             } label: {

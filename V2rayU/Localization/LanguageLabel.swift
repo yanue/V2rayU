@@ -587,6 +587,7 @@ enum LanguageLabel: String, CaseIterable {
     case ChainEntry
     case ChainExit
     case ChainNeedTwoProfiles
+    case ChainDeletionWarning
     case IncompatibleWithCore
     case IncompatibleProfilesFormat
     case CombinedColor

@@ -15,8 +15,13 @@ struct SubscriptionStore: StoreProtocol {
     static let shared = SubscriptionStore()
 
     // 协议要求的属性
-    let dbReader: DatabaseReader = AppDatabase.shared.reader
-    let dbWriter: DatabaseWriter = AppDatabase.shared.dbWriter
+    let dbReader: DatabaseReader
+    let dbWriter: DatabaseWriter
+
+    init(database: AppDatabase = .shared) {
+        dbReader = database.reader
+        dbWriter = database.dbWriter
+    }
 
     // MARK: - Sort
     @discardableResult

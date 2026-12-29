@@ -273,7 +273,6 @@ final class AppState: ObservableObject {
             return
         }
         guard let combo = CombinedConfigStore.shared.getValidCombination(uuid: uuid) else {
-            runningCombination = ""
             noticeTip(title: String(localized: .InvalidCombination), informativeText: String(localized: .InvalidCombinationTip))
             AppMenuManager.shared.refreshCombinedConfigItems()
             AppMenuManager.shared.refreshBasicMenus()
@@ -354,8 +353,14 @@ final class AppState: ObservableObject {
 
         if !runningCombination.isEmpty,
            CombinedConfigStore.shared.getValidCombination(uuid: runningCombination) == nil {
-            logger.info("appDidLaunch: invalid runningCombination, clear")
-            runningCombination = ""
+            if CombinedConfigStore.shared.fetchOne(uuid: runningCombination)?.outboundMode == .chain {
+                if v2rayTurnOn {
+                    noticeTip(title: String(localized: .StartFailed), informativeText: String(localized: .InvalidCombinationStartTip))
+                }
+                v2rayTurnOn = false
+            } else {
+                runningCombination = ""
+            }
         }
 
         logger.info("appDidLaunch: mode=\(self.runMode.rawValue),v2rayTurnOn=\(self.v2rayTurnOn.description),runningProfile=\(self.runningProfile)")

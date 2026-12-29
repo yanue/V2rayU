@@ -178,8 +178,8 @@ struct CombinedConfigFormView: View {
                         .buttonStyle(.bordered)
                     }
 
-                    ForEach(groups.indices, id: \.self) { idx in
-                        groupEditor(idx: idx)
+                    ForEach(groups) { group in
+                        groupEditor(group)
                             .padding(10)
                             .background(Color.secondary.opacity(0.06))
                             .cornerRadius(8)
@@ -227,12 +227,13 @@ struct CombinedConfigFormView: View {
                     groups[i].port = nextAvailablePort(from: groups[i].port, usedPorts: usedPorts.subtracting([groups[i].port]))
                 }
             }
-            // 清理已被删除的 outbound profile UUID（例如订阅更新后服务器被移除）
-            let validUUIDs = Set(profiles.map { $0.uuid })
-            for i in groups.indices {
-                groups[i].outboundProfileUUIDs.removeAll { !validUUIDs.contains($0) }
+            if mode == .balance {
+                let validUUIDs = Set(profiles.map { $0.uuid })
+                for i in groups.indices {
+                    groups[i].outboundProfileUUIDs.removeAll { !validUUIDs.contains($0) }
+                }
+                groups.removeAll { $0.outboundProfileUUIDs.isEmpty }
             }
-            groups.removeAll { $0.outboundProfileUUIDs.isEmpty }
             // 新建时直接给出一个空分组，免去再点「添加」
             if groups.isEmpty {
                 var newGroup = CombinedInboundOutboundGroup()
@@ -243,11 +244,8 @@ struct CombinedConfigFormView: View {
     }
 
     @ViewBuilder
-    private func groupEditor(idx: Int) -> some View {
-        let binding = Binding(
-            get: { groups[idx] },
-            set: { groups[idx] = $0 }
-        )
+    private func groupEditor(_ group: CombinedInboundOutboundGroup) -> some View {
+        let binding = $groups.binding(for: group)
 
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -266,12 +264,12 @@ struct CombinedConfigFormView: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 90)
 
-                if conflictPorts.contains(groups[idx].port) || groups.contains(where: { $0.id != groups[idx].id && $0.port == groups[idx].port }) {
+                if conflictPorts.contains(group.port) || groups.contains(where: { $0.id != group.id && $0.port == group.port }) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
                     Button("+1") {
-                        let otherPorts = Set(groups.map { $0.port }).subtracting([groups[idx].port])
-                        groups[idx].port = nextAvailablePort(from: groups[idx].port + 1, usedPorts: otherPorts)
+                        let otherPorts = Set(groups.filter { $0.id != group.id }.map(\.port))
+                        binding.port.wrappedValue = nextAvailablePort(from: group.port + 1, usedPorts: otherPorts)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -281,7 +279,7 @@ struct CombinedConfigFormView: View {
 
                 Button(role: .destructive) {
                     if groups.count > 1 {
-                        groups.remove(at: idx)
+                        groups.removeAll { $0.id == group.id }
                     }
                 } label: {
                     Image(systemName: "trash")
@@ -308,20 +306,32 @@ struct CombinedConfigFormView: View {
                 }
             }
 
+            let available = Set(profiles.map(\.uuid))
+            ForEach(Array(group.outboundProfileUUIDs.enumerated()), id: \.offset) { position, uuid in
+                if !available.contains(uuid) {
+                    HStack {
+                        Text("\(position + 1). \(String(localized: .Missing)) · \(uuid)")
+                            .foregroundColor(.red)
+                        Button(String(localized: .Delete)) {
+                            outboundBinding(binding, uuid: uuid).wrappedValue = false
+                        }
+                    }
+                }
+            }
             if filteredProfiles.isEmpty {
                 Text(String(localized: .CombinedNoCompatibleProfiles))
                     .font(.caption)
                     .foregroundColor(.secondary)
             } else if mode == .chain {
-                chainEditor(idx: idx)
+                chainEditor(binding)
             } else {
                 // 已勾选但与所选核心不兼容的节点不在 filteredProfiles 中，单独置顶显示以便取消勾选
                 let filteredUUIDs = Set(filteredProfiles.map { $0.uuid })
-                let incompatibleSelected = profiles.filter { groups[idx].outboundProfileUUIDs.contains($0.uuid) && !filteredUUIDs.contains($0.uuid) }
+                let incompatibleSelected = profiles.filter { group.outboundProfileUUIDs.contains($0.uuid) && !filteredUUIDs.contains($0.uuid) }
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(incompatibleSelected + filteredProfiles) { p in
                         HStack(spacing: 6) {
-                            Toggle(isOn: outboundBinding(idx: idx, uuid: p.uuid)) {
+                            Toggle(isOn: outboundBinding(binding, uuid: p.uuid)) {
                                 EmptyView()
                             }
                             .toggleStyle(.checkbox)
@@ -332,7 +342,7 @@ struct CombinedConfigFormView: View {
                         .padding(.vertical, 3)
                         .padding(.horizontal, 4)
                         .background(
-                            groups[idx].outboundProfileUUIDs.contains(p.uuid)
+                            group.outboundProfileUUIDs.contains(p.uuid)
                                 ? Color.accentColor.opacity(0.06)
                                 : Color.clear
                         )
@@ -386,8 +396,8 @@ struct CombinedConfigFormView: View {
 
     /// 链式节点列表: 已选节点按链路顺序在上(第一个为入口，最后一个为出口)，未选节点在下，点击追加到链路末尾
     @ViewBuilder
-    private func chainEditor(idx: Int) -> some View {
-        let uuids = groups[idx].outboundProfileUUIDs
+    private func chainEditor(_ binding: Binding<CombinedInboundOutboundGroup>) -> some View {
+        let uuids = binding.wrappedValue.outboundProfileUUIDs
         let profilesByUUID = Dictionary(uniqueKeysWithValues: profiles.map { ($0.uuid, $0) })
         let compatibleProfiles = filteredProfiles
         let compatibleUUIDs = Set(compatibleProfiles.map { $0.uuid })
@@ -415,21 +425,21 @@ struct CombinedConfigFormView: View {
                             .frame(width: 30)
 
                         Button {
-                            groups[idx].outboundProfileUUIDs.swapAt(pos, pos - 1)
+                            binding.wrappedValue.moveProfile(uuid, by: -1)
                         } label: {
                             Image(systemName: "chevron.up")
                         }
                         .buttonStyle(.borderless)
                         .disabled(pos == 0)
                         Button {
-                            groups[idx].outboundProfileUUIDs.swapAt(pos, pos + 1)
+                            binding.wrappedValue.moveProfile(uuid, by: 1)
                         } label: {
                             Image(systemName: "chevron.down")
                         }
                         .buttonStyle(.borderless)
                         .disabled(pos == uuids.count - 1)
                         Button {
-                            groups[idx].outboundProfileUUIDs.remove(at: pos)
+                            binding.wrappedValue.outboundProfileUUIDs.removeAll { $0 == uuid }
                         } label: {
                             Image(systemName: "xmark")
                         }
@@ -464,24 +474,44 @@ struct CombinedConfigFormView: View {
                 .padding(.horizontal, 4)
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    groups[idx].outboundProfileUUIDs.append(p.uuid)
+                    outboundBinding(binding, uuid: p.uuid).wrappedValue = true
                 }
             }
         }
     }
 
-    private func outboundBinding(idx: Int, uuid: String) -> Binding<Bool> {
+    private func outboundBinding(_ binding: Binding<CombinedInboundOutboundGroup>, uuid: String) -> Binding<Bool> {
         Binding(
-            get: { groups[idx].outboundProfileUUIDs.contains(uuid) },
+            get: { binding.wrappedValue.outboundProfileUUIDs.contains(uuid) },
             set: { newValue in
-                var ids = groups[idx].outboundProfileUUIDs
+                var ids = binding.wrappedValue.outboundProfileUUIDs
                 if newValue {
                     if !ids.contains(uuid) { ids.append(uuid) }
                 } else {
                     ids.removeAll { $0 == uuid }
                 }
-                groups[idx].outboundProfileUUIDs = ids
+                binding.wrappedValue.outboundProfileUUIDs = ids
             }
         )
+    }
+}
+
+extension Binding where Value == [CombinedInboundOutboundGroup] {
+    func binding(for group: CombinedInboundOutboundGroup) -> Binding<CombinedInboundOutboundGroup> {
+        Binding<CombinedInboundOutboundGroup>(
+            get: { wrappedValue.first { $0.id == group.id } ?? group },
+            set: { updated in
+                guard let index = wrappedValue.firstIndex(where: { $0.id == group.id }) else { return }
+                wrappedValue[index] = updated
+            }
+        )
+    }
+}
+
+extension CombinedInboundOutboundGroup {
+    mutating func moveProfile(_ uuid: String, by offset: Int) {
+        guard let index = outboundProfileUUIDs.firstIndex(of: uuid),
+              outboundProfileUUIDs.indices.contains(index + offset) else { return }
+        outboundProfileUUIDs.swapAt(index, index + offset)
     }
 }

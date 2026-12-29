@@ -5,6 +5,37 @@ import Testing
 
 /// 组合配置链式代理（#1698）配置生成测试。
 @Suite struct ChainProxyTests {
+    @Test(arguments: ["entry", "middle", "exit"])
+    func deletingAnyHopPreservesTheRouteButBlocksLaunch(deleted: String) {
+        let ids = ["entry", "middle", "exit"]
+        let group = CombinedInboundOutboundGroup(port: 1080, outboundProfileUUIDs: ids)
+        var chain = CombinedConfigEntity(groups: [group], outboundMode: .chain)
+        #expect(chain.hasValidGroups(profileUUIDs: Set(ids)))
+        #expect(chain.affectedChain(by: [deleted]))
+        #expect(!chain.affectedChain(by: ["unrelated"]))
+        let changed = chain.removeDeletedProfiles([deleted])
+        #expect(!changed)
+        #expect(chain.groups == [group])
+        let remaining = Set(ids).subtracting([deleted])
+        #expect(!chain.hasValidGroups(profileUUIDs: remaining))
+        chain.groups = [CombinedInboundOutboundGroup(port: 1080, outboundProfileUUIDs: ids.filter { $0 != deleted })]
+        #expect(chain.hasValidGroups(profileUUIDs: remaining))
+    }
+
+    @Test func singleHopCannotLaunchAsChainButBalanceStillPrunesDeletedMembers() {
+        let group = CombinedInboundOutboundGroup(port: 1080, outboundProfileUUIDs: ["a", "b"])
+        var balance = CombinedConfigEntity(groups: [group], outboundMode: .balance)
+        #expect(!balance.affectedChain(by: ["a"]))
+        let removedFirst = balance.removeDeletedProfiles(["a"])
+        #expect(removedFirst)
+        #expect(balance.hasValidGroups(profileUUIDs: ["b"]))
+        let chain = CombinedConfigEntity(groups: balance.groups, outboundMode: .chain)
+        #expect(!chain.hasValidGroups(profileUUIDs: ["b"]))
+        let removedLast = balance.removeDeletedProfiles(["b"])
+        #expect(removedLast)
+        #expect(balance.groups.isEmpty)
+    }
+
 
     private let entry = ProfileEntity(uuid: "entry-uuid", protocol: .vless, address: "entry.example.com", port: 443, password: "uuid", network: .tcp, security: .tls)
     private let exit = ProfileEntity(uuid: "exit-uuid", protocol: .trojan, address: "exit.example.com", port: 443, password: "pass", network: .ws, security: .tls)

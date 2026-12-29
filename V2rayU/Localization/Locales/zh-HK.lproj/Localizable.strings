@@ -619,6 +619,7 @@
 "ChainEntry" = "入口";
 "ChainExit" = "出口";
 "ChainNeedTwoProfiles" = "鏈式代理至少需要兩個出站節點";
+"ChainDeletionWarning" = "刪除後，以下鏈式代理將無法再次啟動，需先在組合配置中修復缺失節點：%@";
 "IncompatibleWithCore" = "不相容所選核心";
 "IncompatibleProfilesFormat" = "以下節點不相容所選核心：%@";
 "CombinedColor" = "顏色";

@@ -36,16 +36,21 @@ private enum ActiveSheet: Identifiable {
 }
 
 struct ProfileListView: View {
-    @StateObject private var viewModel = ProfileViewModel()
+    @StateObject private var viewModel: ProfileViewModel
+
+    init(viewModel: ProfileViewModel? = nil) {
+        _viewModel = StateObject(wrappedValue: viewModel ?? ProfileViewModel())
+    }
+
     @State private var sortOrder: [KeyPathComparator<ProfileEntity>] = []
     @State private var selection: Set<ProfileModel.ID> = []
     @State private var selectGroup: String = ""
     @State private var searchText = ""
     @State private var selectAll: Bool = false
     @State private var activeSheet: ActiveSheet? = nil
-    @State private var tableOpacity: Double = 1.0
     @State private var showDeleteConfirm = false
     @State private var pendingDeleteUUIDs: [String] = []
+    @State private var chainWarning = ""
     @State private var showRemoveDuplicatesConfirm = false
     // 只订阅运行中的服务器/组合两个字段: 整个 AppState 里有每秒更新的网速, 观察整个对象会让表格每秒重绘
     @State private var runningProfile: String = AppState.shared.runningProfile
@@ -96,7 +101,7 @@ struct ProfileListView: View {
             ) {
                 HStack(spacing: 8) {
                     Button(action: {
-                        let newProxy = ProfileModel(from: ProfileEntity())
+                        let newProxy = ProfileModel.newServer()
                         activeSheet = .edit(newProxy)
                     }) {
                         Label(String(localized: .Add), systemImage: "plus")
@@ -130,13 +135,7 @@ struct ProfileListView: View {
                         .disabled(viewModel.list.isEmpty)
 
                         Button(action: {
-                            performAfterMenuDismiss {
-                                tableOpacity = 0
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                    loadData()
-                                    tableOpacity = 1
-                                }
-                            }
+                            performAfterMenuDismiss { viewModel.getList() }
                         }) {
                             Label(String(localized: .Refresh), systemImage: "arrow.clockwise")
                         }
@@ -145,6 +144,8 @@ struct ProfileListView: View {
 
                         Button(action: {
                             performAfterMenuDismiss {
+                                pendingDeleteUUIDs = ProfileStore.duplicateUUIDs(in: viewModel.list)
+                                chainWarning = CombinedConfigViewModel.chainDeletionWarning(for: pendingDeleteUUIDs)
                                 showRemoveDuplicatesConfirm = true
                             }
                         }) {
@@ -194,7 +195,6 @@ struct ProfileListView: View {
                 }.padding(.horizontal, 10)
                 tableView
                     .fullWidthTable()
-                    .opacity(tableOpacity)
             }
             // 不用 cornerRadius 裁剪: 外层有裁剪时列表的拖动排序放不下去
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
@@ -207,7 +207,6 @@ struct ProfileListView: View {
                 case .edit(let model):
                     ConfigFormView(item: model) {
                         activeSheet = nil
-                        loadData()
                     }
                 case .ping(let model):
                     LatencyTestView(profile: model.toEntity(), isAll: false) {
@@ -232,7 +231,6 @@ struct ProfileListView: View {
                 case .importServers:
                     ImportView {
                         activeSheet = nil
-                        loadData()
                     }
                 }
             }
@@ -241,6 +239,7 @@ struct ProfileListView: View {
         .alert(String(localized: .DeleteSelectedConfirm), isPresented: $showDeleteConfirm) {
             Button(String(localized: .Delete), role: .destructive) {
                 let uuids = pendingDeleteUUIDs
+                V2rayU.crashBreadcrumb("profile delete confirmed count=\(uuids.count)")
                 pendingDeleteUUIDs = []
                 // 等弹窗关闭后再改状态, 避免 AttributeGraph 崩溃;
                 // 先清空选中让表格处理完, 再下一轮一次性删除并只重载一次列表 (#1674)
@@ -248,6 +247,7 @@ struct ProfileListView: View {
                     selection = []
                     DispatchQueue.main.async {
                         viewModel.delete(uuids: uuids)
+                        V2rayU.crashBreadcrumb("profile delete returned")
                     }
                 }
             }
@@ -255,25 +255,32 @@ struct ProfileListView: View {
                 pendingDeleteUUIDs = []
             }
         } message: {
-            Text(deleteConfirmMessage)
+            Text([deleteConfirmMessage, chainWarning].filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
         .alert(String(localized: .RemoveDuplicateServers), isPresented: $showRemoveDuplicatesConfirm) {
             Button(String(localized: .RemoveDuplicateServers), role: .destructive) {
+                let uuids = pendingDeleteUUIDs
+                pendingDeleteUUIDs = []
                 DispatchQueue.main.async {
                     // 被删的行可能正被选中, 先清空选中
                     selection = []
-                    let count = viewModel.removeDuplicates()
-                    alertDialog(
-                        title: String(localized: .RemoveDuplicateServers),
-                        message: String(localized: .RemoveDuplicateConfirm, arguments: count)
-                    )
+                    let message: String
+                    do {
+                        let count = try viewModel.deleteDuplicates(confirmed: uuids)
+                        message = String(localized: .RemoveDuplicateConfirm, arguments: count)
+                    } catch {
+                        message = String(localized: .OperationFailed, arguments: error.localizedDescription)
+                    }
+                    alertDialog(title: String(localized: .RemoveDuplicateServers), message: message)
                 }
             }
-            Button(String(localized: .Cancel), role: .cancel) {}
+            Button(String(localized: .Cancel), role: .cancel) { pendingDeleteUUIDs = [] }
         } message: {
-            Text(String(localized: .RemoveDuplicateConfirmTip))
+            Text([String(localized: .RemoveDuplicateConfirmTip), chainWarning].filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
-        .task { loadData() }
+        .onChange(of: viewModel.groups) { _, groups in
+            if !selectGroup.isEmpty && !groups.contains(selectGroup) { selectGroup = "" }
+        }
         .onReceive(AppState.shared.$runningProfile.removeDuplicates()) { runningProfile = $0 }
         .onReceive(AppState.shared.$runningCombination.removeDuplicates()) { runningCombination = $0 }
     }
@@ -284,8 +291,7 @@ struct ProfileListView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             let reordered = reorderedAfterDrop(viewModel.list, displayed: filteredAndSortedItems, index: index, moved: rows)
             guard reordered.map(\.uuid) != viewModel.list.map(\.uuid) else { return }
-            viewModel.list = reordered
-            viewModel.updateSortOrderInDBAsync()
+            viewModel.updateSortOrder(reordered)
         }
     }
 
@@ -299,8 +305,7 @@ struct ProfileListView: View {
         Group {
             Button {
                 performAfterMenuDismiss {
-                    let model = ProfileModel(from: item)
-                    chooseItem(item: model)
+                    Task { await AppState.shared.switchServer(uuid: item.uuid) }
                 }
             } label: {
                 Label(String(localized: .SetActive), systemImage: "checkmark.circle")
@@ -328,7 +333,6 @@ struct ProfileListView: View {
                     noticeTip(title: String(localized: .SpeedTest), informativeText: String(localized: .SpeedTestRunning))
                     Task {
                         await SpeedTestRunner.shared.run(uuids: uuids)
-                        await MainActor.run { loadData() }
                     }
                 }
             } label: {
@@ -414,7 +418,7 @@ struct ProfileListView: View {
 
             Button {
                 performAfterMenuDismiss {
-                    activeSheet = .edit(ProfileModel(from: item))
+                    activeSheet = .edit(ProfileModel(editing: item))
                 }
             } label: {
                 Label(String(localized: .Edit), systemImage: "pencil")
@@ -425,6 +429,8 @@ struct ProfileListView: View {
             Button {
                 performAfterMenuDismiss {
                     pendingDeleteUUIDs = resolveSelectedItems(for: item).map(\.uuid)
+                    chainWarning = CombinedConfigViewModel.chainDeletionWarning(for: pendingDeleteUUIDs)
+                    V2rayU.crashBreadcrumb("profile delete prompt count=\(pendingDeleteUUIDs.count)")
                     showDeleteConfirm = true
                 }
             } label: {
@@ -488,7 +494,7 @@ struct ProfileListView: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         performAfterMenuDismiss {
-                            activeSheet = .edit(ProfileModel(from: row))
+                            activeSheet = .edit(ProfileModel(editing: row))
                         }
                     }
                     .onHover { inside in
@@ -569,20 +575,13 @@ struct ProfileListView: View {
         }
     }
 
-    private func chooseItem(item: ProfileModel) {
-        Task {
-            await AppState.shared.switchServer(uuid: item.uuid)
-            loadData()
-        }
-    }
-
     private func duplicateItem(item: ProfileModel) {
         let newItem = item.clone()
         newItem.remark = newItem.remark + "-" + (String(localized: .Copy))
         newItem.uuid = UUID().uuidString // 新的 UUID
         newItem.entity.subid = "" // 清除分组信息
         // 显示编辑界面
-        let newProxy = ProfileModel(from: newItem.entity)
+        let newProxy = ProfileModel(editing: newItem.entity)
         activeSheet = .edit(newProxy)
     }
 
@@ -630,7 +629,7 @@ struct ProfileListView: View {
 
         let reorderedVisibleByUUID = Dictionary(uniqueKeysWithValues: reorderedVisibleItems.enumerated().map { ($1.uuid, $0) })
 
-        viewModel.list.sort { lhs, rhs in
+        let reordered = viewModel.list.sorted { lhs, rhs in
             let lhsVisibleOrder = reorderedVisibleByUUID[lhs.uuid]
             let rhsVisibleOrder = reorderedVisibleByUUID[rhs.uuid]
 
@@ -646,11 +645,7 @@ struct ProfileListView: View {
             }
         }
 
-        viewModel.updateSortOrderInDBAsync()
-    }
-
-    private func loadData() {
-        viewModel.getList()
+        viewModel.updateSortOrder(reordered)
     }
 }
 

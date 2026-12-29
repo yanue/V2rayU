@@ -69,6 +69,39 @@ struct ProfileStore: StoreProtocol {
     }
 
     // MARK: - Query
+
+    static func duplicateUUIDs(in profiles: [ProfileEntity]) -> [String] {
+        var seen = Set<ProfileEntity>()
+        return profiles.compactMap { item in
+            var key = item
+            key.uuid = ""
+            key.remark = ""
+            key.sort = 0
+            key.shareUri = ""
+            key.speed = -1
+            key.downloadSpeed = 0
+            key.serverIp = ""
+            key.serverRegion = ""
+            key.todayUp = 0
+            key.todayDown = 0
+            key.totalUp = 0
+            key.totalDown = 0
+            key.lastUpdate = .distantPast
+            return seen.insert(key).inserted ? nil : item.uuid
+        }
+    }
+
+    func deleteDuplicates(confirmed: Set<String>) throws -> [String] {
+        guard !confirmed.isEmpty else { return [] }
+        return try dbWriter.write { db in
+            let profiles = try ProfileEntity.order(ProfileEntity.Columns.sort.asc).fetchAll(db)
+            let ids = Self.duplicateUUIDs(in: profiles).filter(confirmed.contains)
+            if !ids.isEmpty {
+                try ProfileEntity.filter(ids.contains(ProfileEntity.Columns.uuid)).deleteAll(db)
+            }
+            return ids
+        }
+    }
     
     // 获取当前正在运行配置
     func getRunning() -> ProfileEntity? {

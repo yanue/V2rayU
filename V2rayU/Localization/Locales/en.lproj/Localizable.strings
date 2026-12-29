@@ -619,6 +619,7 @@
 "ChainEntry" = "Entry";
 "ChainExit" = "Exit";
 "ChainNeedTwoProfiles" = "Chain proxy requires at least two outbound profiles.";
+"ChainDeletionWarning" = "These proxy chains cannot start again until you repair the missing hops in Combined Configurations: %@";
 "IncompatibleWithCore" = "Incompatible with the selected core";
 "IncompatibleProfilesFormat" = "Incompatible with the selected core: %@";
 "CombinedColor" = "Color";

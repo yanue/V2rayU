@@ -551,6 +551,33 @@ struct CombinedConfigEntity: Codable, Identifiable, Equatable, Hashable, Transfe
         outboundMode == .chain && group.outboundProfileUUIDs.count > 1
     }
 
+    func affectedChain(by deleted: Set<String>) -> Bool {
+        outboundMode == .chain && groups.contains { !deleted.isDisjoint(with: $0.outboundProfileUUIDs) }
+    }
+
+    mutating func removeDeletedProfiles(_ deleted: Set<String>) -> Bool {
+        guard outboundMode == .balance else { return false }
+        var remaining = groups
+        guard remaining.contains(where: { !deleted.isDisjoint(with: $0.outboundProfileUUIDs) }) else { return false }
+        for index in remaining.indices {
+            remaining[index].outboundProfileUUIDs.removeAll { deleted.contains($0) }
+        }
+        remaining.removeAll { $0.outboundProfileUUIDs.isEmpty }
+        groups = remaining
+        return true
+    }
+
+    func hasValidGroups(profileUUIDs: Set<String>) -> Bool {
+        let currentGroups = groups
+        var usedPorts = Set<Int>()
+        return !currentGroups.isEmpty && currentGroups.allSatisfy { group in
+            let ids = group.outboundProfileUUIDs
+            return (1...65535).contains(group.port) && usedPorts.insert(group.port).inserted
+                && !ids.isEmpty && (outboundMode != .chain || isChain(group))
+                && profileUUIDs.isSuperset(of: ids)
+        }
+    }
+
     static func encodeGroups(_ groups: [CombinedInboundOutboundGroup]) -> String {
         guard let data = try? JSONEncoder().encode(groups),
               let text = String(data: data, encoding: .utf8) else {
@@ -675,25 +702,13 @@ struct CombinedConfigStore: StoreProtocol {
         guard !uuids.isEmpty else { return }
         let store = CombinedConfigStore.shared
         for var combo in store.fetchAll() {
-            var changed = false
-            var groups = combo.groups
-
-            for index in groups.indices {
-                let originalCount = groups[index].outboundProfileUUIDs.count
-                groups[index].outboundProfileUUIDs.removeAll { uuids.contains($0) }
-                changed = changed || groups[index].outboundProfileUUIDs.count != originalCount
-            }
-
-            guard changed else { continue }
-            groups.removeAll { $0.outboundProfileUUIDs.isEmpty }
-
-            if groups.isEmpty {
+            guard combo.removeDeletedProfiles(uuids) else { continue }
+            if combo.groups.isEmpty {
                 store.delete(uuid: combo.uuid)
                 if AppState.shared.runningCombination == combo.uuid {
                     AppState.shared.runningCombination = ""
                 }
             } else {
-                combo.groups = groups
                 combo.lastUpdate = Date()
                 store.upsert(combo)
             }
@@ -703,16 +718,8 @@ struct CombinedConfigStore: StoreProtocol {
     }
 
     func getValidCombination(uuid: String) -> CombinedConfigEntity? {
-        guard let item = fetchOne(uuid: uuid), !item.groups.isEmpty else { return nil }
-        let profiles = Dictionary(uniqueKeysWithValues: ProfileStore.shared.fetchAll().map { ($0.uuid, $0) })
-        var usedPorts = Set<Int>()
-
-        for group in item.groups {
-            guard (1...65535).contains(group.port), !usedPorts.contains(group.port) else { return nil }
-            guard !group.outboundProfileUUIDs.isEmpty else { return nil }
-            guard group.outboundProfileUUIDs.allSatisfy({ profiles[$0] != nil }) else { return nil }
-            usedPorts.insert(group.port)
-        }
-        return item
+        guard let item = fetchOne(uuid: uuid) else { return nil }
+        let profileUUIDs = Set(ProfileStore.shared.fetchAll().map(\.uuid))
+        return item.hasValidGroups(profileUUIDs: profileUUIDs) ? item : nil
     }
 }

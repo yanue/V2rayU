@@ -537,7 +537,9 @@ actor V2rayLaunch {
         guard let combination = CombinedConfigStore.shared.getValidCombination(uuid: uuid) else {
             if recovering { tunFailure = .InvalidCombinationStartTip; return nil }
             await noticeLocalized(title: .StartFailed, message: .InvalidCombinationStartTip)
-            await MainActor.run { AppState.shared.runningCombination = "" }
+            if CombinedConfigStore.shared.fetchOne(uuid: uuid)?.outboundMode != .chain {
+                await MainActor.run { AppState.shared.runningCombination = "" }
+            }
             return nil
         }
 

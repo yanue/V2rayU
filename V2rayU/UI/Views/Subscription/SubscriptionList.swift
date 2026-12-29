@@ -19,8 +19,10 @@ struct SubscriptionListView: View {
     @State private var syncingAll: Bool = false
     @State private var tableOpacity: Double = 1.0
     @State private var showDeleteConfirm = false
+    @State private var confirmedDeletion: (uuids: [String], deleteServers: Bool)?
     @State private var pendingDeleteUUIDs: [String] = []
     @State private var pendingDeleteServerCount: Int = 0
+    @State private var chainWarning = ""
     @State private var deleteServers: Bool = true
 
     private var filteredAndSortedItems: [SubscriptionEntity] {
@@ -93,10 +95,9 @@ struct SubscriptionListView: View {
 
         }
         .padding(8)
-        .sheet(item: $selectedRow) { row in
+        .sheet(item: $selectedRow, onDismiss: loadData) { row in
             SubscriptionFormView(item: row) {
                 selectedRow = nil
-                loadData()
             } onSaveAndSync: { [row] in
                 Task {
                     await SubscriptionHandler.shared.syncOne(item: row.entity)
@@ -114,7 +115,7 @@ struct SubscriptionListView: View {
             SubscriptionSyncView(subscription: nil, isAll: true) { syncingAll = false }
                 .crashBreadcrumb("subscription sync all")
         }
-        .sheet(isPresented: $showDeleteConfirm) {
+        .sheet(isPresented: $showDeleteConfirm, onDismiss: finishDeletion) {
             VStack(spacing: 0) {
                 VStack(spacing: 8) {
                     Text(localizedString(.DeleteConfirm))
@@ -123,6 +124,14 @@ struct SubscriptionListView: View {
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
+                    if deleteServers && !chainWarning.isEmpty {
+                        ViewThatFits(in: .vertical) {
+                            Text(chainWarning).fixedSize(horizontal: false, vertical: true)
+                            ScrollView { Text(chainWarning) }
+                        }
+                        .frame(maxHeight: 120)
+                        .foregroundColor(.orange)
+                    }
                 }
                 .padding(.vertical, 16)
                 .padding(.horizontal, 20)
@@ -140,8 +149,6 @@ struct SubscriptionListView: View {
 
                 HStack {
                     Button(String(localized: .Cancel), role: .cancel) {
-                        pendingDeleteUUIDs = []
-                        deleteServers = false
                         showDeleteConfirm = false
                     }
                     .buttonStyle(.bordered)
@@ -151,18 +158,8 @@ struct SubscriptionListView: View {
                     Spacer()
 
                     Button(String(localized: .Delete), role: .destructive) {
-                        let uuids = pendingDeleteUUIDs
-                        let delServers = deleteServers
-                        pendingDeleteUUIDs = []
-                        deleteServers = false
+                        confirmedDeletion = (pendingDeleteUUIDs, deleteServers)
                         showDeleteConfirm = false
-                        // 先清空选中让表格处理完, 再下一轮一次性删除并只重载一次列表 (#1674)
-                        DispatchQueue.main.async {
-                            selection = []
-                            DispatchQueue.main.async {
-                                viewModel.delete(uuids: uuids, deleteServers: delServers)
-                            }
-                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
@@ -173,13 +170,20 @@ struct SubscriptionListView: View {
             }
             .frame(width: 300)
             .background(Color(NSColor.windowBackgroundColor))
-            .onAppear {
-                pendingDeleteServerCount = pendingDeleteUUIDs.reduce(0) {
-                    $0 + ProfileStore.shared.getGroupProfiles(subid: $1).count
-                }
-            }
+            .crashBreadcrumb("subscription delete")
         }
         .task { loadData() }
+    }
+
+    private func finishDeletion() {
+        pendingDeleteUUIDs = []
+        deleteServers = false
+        guard let request = confirmedDeletion else { return }
+        confirmedDeletion = nil
+        selection = []
+        DispatchQueue.main.async {
+            viewModel.delete(uuids: request.uuids, deleteServers: request.deleteServers)
+        }
     }
 
     // 处理拖拽排序逻辑:
@@ -222,6 +226,9 @@ struct SubscriptionListView: View {
             Button {
                 performAfterMenuDismiss {
                     pendingDeleteUUIDs = resolveSelectedItems(for: item).map(\.uuid)
+                    let profiles = pendingDeleteUUIDs.flatMap { ProfileStore.shared.getGroupProfiles(subid: $0) }
+                    pendingDeleteServerCount = profiles.count
+                    chainWarning = CombinedConfigViewModel.chainDeletionWarning(for: profiles.map(\.uuid))
                     showDeleteConfirm = true
                 }
             } label: {
