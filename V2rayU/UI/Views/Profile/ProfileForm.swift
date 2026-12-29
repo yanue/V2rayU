@@ -44,7 +44,6 @@ struct ConfigFormView: View {
                                 ConfigTransportView(item: item)
                             }
                         }
-                        .id(item.protocol) // Force full left-column rebuild on protocol change
                         .padding(.all, 12)
                         .padding(.leading, 8)
                     }
@@ -89,55 +88,5 @@ struct ConfigFormView: View {
                 .fill(Color(NSColor.windowBackgroundColor))
                 .shadow(color: Color.black.opacity(0.1), radius: 10, x: 0, y: 2)
         )
-        .onAppear {
-            logger.info("ProfileFormView appeared with item: \(item.id)")
-            // ⚠️ 推迟到下一轮 run loop，原因同下方的 onChange
-            DispatchQueue.main.async {
-                if item.selectedProtocol == .hysteria2 {
-                    if item.security == .none { item.security = .tls }
-                    if item.alpn == .h2h1 { item.alpn = .h3 }
-                    if item.network != .hysteria2 { item.network = .hysteria2 }
-                } else if item.selectedProtocol == .anytls || item.selectedProtocol == .naive {
-                    if item.security == .none { item.security = .tls }
-                    if item.network != .tcp { item.network = .tcp }
-                } else if item.selectedProtocol == .tuic {
-                    if item.security == .none { item.security = .tls }
-                    if item.alpn == .h2h1 { item.alpn = .h3 }
-                    if item.network != .tcp { item.network = .tcp }
-                    // encryption/path 复用为拥塞控制/UDP 转发模式, 别的协议的旧值不认识就清掉
-                    if TuicUri.normalizedCongestionControl(item.encryption).isEmpty { item.encryption = "" }
-                    if TuicUri.normalizedUdpRelayMode(item.path).isEmpty { item.path = "" }
-                } else if item.selectedProtocol == .wireguard {
-                    // 传输/安全设置对 WireGuard 无效且被隐藏, 重置掉, 免得旧值影响核心选择
-                    if item.security != .none { item.security = .none }
-                    if item.network != .tcp { item.network = .tcp }
-                }
-            }
-        }
-        .onChange(of: item.selectedProtocol) { _, newProtocol in
-            // ⚠️ 推迟到下一轮 run loop，避免 SwiftUI 事务内修改属性
-            // 导致 FocusItem graph 状态不一致而崩溃
-            DispatchQueue.main.async {
-                if newProtocol == .hysteria2 {
-                    if item.security == .none { item.security = .tls }
-                    if item.alpn == .h2h1 { item.alpn = .h3 }
-                    if item.network != .hysteria2 { item.network = .hysteria2 }
-                } else if newProtocol == .anytls || newProtocol == .naive {
-                    if item.security == .none { item.security = .tls }
-                    if item.network != .tcp { item.network = .tcp }
-                } else if newProtocol == .tuic {
-                    if item.security == .none { item.security = .tls }
-                    if item.alpn == .h2h1 { item.alpn = .h3 }
-                    if item.network != .tcp { item.network = .tcp }
-                    // encryption/path 复用为拥塞控制/UDP 转发模式, 别的协议的旧值不认识就清掉
-                    if TuicUri.normalizedCongestionControl(item.encryption).isEmpty { item.encryption = "" }
-                    if TuicUri.normalizedUdpRelayMode(item.path).isEmpty { item.path = "" }
-                } else if newProtocol == .wireguard {
-                    // 传输/安全设置对 WireGuard 无效且被隐藏, 重置掉, 免得旧值影响核心选择
-                    if item.security != .none { item.security = .none }
-                    if item.network != .tcp { item.network = .tcp }
-                }
-            }
-        }
     }
 }

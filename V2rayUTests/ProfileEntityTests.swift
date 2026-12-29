@@ -7,6 +7,43 @@ struct ProfileEntityTests {
 
     // MARK: - Initialization
 
+    @Test func newTrojanDefaultsStayLocalToTheNewProtocol() {
+        let fresh = ProfileModel.newServer()
+        #expect(fresh.entity.protocol == .trojan && fresh.port == 443)
+        #expect(fresh.security == .tls && !fresh.allowInsecure)
+        fresh.editingProtocol = .shadowsocks
+        #expect(fresh.security == .none && fresh.port == 0)
+        fresh.editingProtocol = .trojan
+        #expect(fresh.security == .tls && fresh.port == 443)
+        fresh.port = 8443
+        fresh.security = .reality
+        fresh.editingProtocol = .vless
+        #expect(fresh.port == 8443 && fresh.security == .reality)
+        let manual = ProfileModel.newServer()
+        manual.port = 443
+        manual.security = .tls
+        manual.editingProtocol = .vless
+        #expect(manual.port == 443 && manual.security == .tls)
+        let existing = ProfileEntity(protocol: .trojan, port: 8443, security: .none, allowInsecure: true)
+        #expect(ProfileModel(editing: existing).entity == existing)
+    }
+
+    @Test func switchingProtocolDropsOnlyAutomaticTransportDefaults() {
+        let model = ProfileModel.newServer()
+        model.editingProtocol = .hysteria2
+        #expect(model.network == .hysteria2 && model.alpn == .h3)
+        model.editingProtocol = .vless
+        #expect(model.network == .tcp && model.alpn == .h2h1)
+        model.editingProtocol = .tuic
+        model.editingProtocol = .hysteria2
+        model.alpn = .h3h2
+        model.editingProtocol = .trojan
+        #expect(model.alpn == .h3h2 && model.network == .tcp)
+        let existing = ProfileModel(editing: ProfileEntity(protocol: .hysteria2))
+        existing.editingProtocol = .vless
+        #expect(existing.network == .tcp && existing.alpn == .h2h1)
+    }
+
     @Test func defaultInit() {
         let p = ProfileEntity()
         #expect(p.uuid.count == 36) // UUID string

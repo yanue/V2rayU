@@ -24,7 +24,7 @@ struct ConfigTransportView: View {
                 getPickerWithLabel(label: .Security, selection: $item.security)
                 getBoolFieldWithLabel(label: .AllowInsecure, isOn: $item.allowInsecure)
                 getTextFieldWithLabel(label: .Sni, text: $item.sni)
-                if item.selectedProtocol != .naive && item.selectedProtocol != .anytls && item.selectedProtocol != .tuic {
+                if item.protocol != .naive && item.protocol != .anytls && item.protocol != .tuic {
                     getPickerWithLabel(label: .Fingerprint, selection: $item.fingerprint)
                 }
                 Group {
@@ -34,9 +34,9 @@ struct ConfigTransportView: View {
                         getTextFieldWithLabel(label: .SpiderX, text: $item.spiderX)
                     }
                 }
+                .id(item.security)
                 getPickerWithLabel(label: .Alpn, selection: $item.alpn)
             }
-            .id(item.security) // Force full subtree recreation on security change
             .padding() // 1. 内边距
             .background() // 2. 然后背景
             .clipShape(RoundedRectangle(cornerRadius: 8)) // 3. 内圆角

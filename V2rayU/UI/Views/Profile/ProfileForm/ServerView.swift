@@ -26,7 +26,7 @@ struct ConfigServerView: View {
                 getTextFieldWithLabel(label: .Remark, text: $item.remark)
                 
                 // 需要禁用显示: dns, http, blackhole, freedom
-                getPickerWithLabel(label: .`Protocol`, selection: $item.protocol,ignore: [.dns, .http, .blackhole, .freedom])
+                getPickerWithLabel(label: .`Protocol`, selection: $item.editingProtocol, ignore: [.dns, .http, .blackhole, .freedom])
 
                 HStack {
                     LocalizedTextLabelView(label: .Core).frame(width: 150, alignment: .trailing)
