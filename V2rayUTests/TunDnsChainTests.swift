@@ -345,4 +345,17 @@ import Testing
         let config = try JSONDecoder().decode(SingboxStruct.self, from: Data(json.utf8))
         #expect(config.inbounds.first?.dns_mode == "disabled")
     }
+
+    // MARK: - PAC 地址带时间戳，系统每次重新拉取 (#1722)
+
+    @Test("System PAC URL carries a cache-busting query and still matches the base URL")
+    func systemPacUrlCacheBusting() {
+        let base = getPacUrl()
+        let system = getSystemPacUrl()
+        #expect(system.hasPrefix(base + "?t="))
+        #expect(system != getSystemPacUrl())
+        #expect(isSamePacUrl(system, base))
+        #expect(isSamePacUrl(base, base))
+        #expect(!isSamePacUrl(system, "http://127.0.0.1:1/proxy.js"))
+    }
 }

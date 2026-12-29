@@ -37,6 +37,21 @@ func getPacUrl() -> String {
     return pacUrl
 }
 
+/// 写入系统代理的 PAC 地址。每次带不同时间戳：地址不变时 macOS 会沿用缓存的 PAC 结果，
+/// 开机时本地服务尚未启动导致拉取失败（全部直连）后，重新设置同一地址不会触发重新拉取 (#1722)。
+/// 本地 HTTP 服务只按路径取文件，查询参数不影响内容。
+func getSystemPacUrl() -> String {
+    getPacUrl() + "?t=\(DispatchTime.now().uptimeNanoseconds)"
+}
+
+/// 比较 PAC 地址时忽略查询参数（系统里记录的是带时间戳的地址）
+func isSamePacUrl(_ lhs: String, _ rhs: String) -> Bool {
+    func stripQuery(_ url: String) -> Substring {
+        url.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? Substring(url)
+    }
+    return stripQuery(lhs) == stripQuery(rhs)
+}
+
 func getConfigUrl() -> String {
     let configUrl = "http://" + getPacAddress() + ":" +  String(getPacPort()) + "/config.json"
     return configUrl

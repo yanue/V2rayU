@@ -845,7 +845,7 @@ actor V2rayLaunch {
                     noticeTip(title: String(localized: .PacGenerateFailed), informativeText: String(localized: .PacGenerateFailedTip))
                 }
             }
-            pacUrl = getPacUrl()
+            pacUrl = getSystemPacUrl()
         }
         do {
             let output = try runCommand(at: v2rayUTool, with: [

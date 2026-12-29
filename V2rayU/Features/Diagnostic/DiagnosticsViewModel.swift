@@ -712,7 +712,7 @@ final class DiagnosticsViewModel: ObservableObject {
                          problem: String(localized: .DiagProxyNotEnabled), action: .openNetworkSettings)
         }
 
-        guard status.url == expectedUrl else {
+        guard isSamePacUrl(status.url, expectedUrl) else {
             let msg = String(format: String(localized: .DiagProxyPacUrlMismatch), status.url, expectedUrl)
             return .fail(.systemProxy, subtitle: msg, problem: msg, action: .openNetworkSettings)
         }
