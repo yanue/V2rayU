@@ -4,6 +4,25 @@ import Testing
 
 /// 订阅响应头 subscription-userinfo 解析
 struct SubscriptionUserInfoTests {
+    @Test func extremeUsage() throws {
+        let info = try #require(SubscriptionUserInfo.parse(header: "upload=\(Int.max); download=1; total=\(Int.max)"))
+        #expect(info.used == Int.max)
+        #expect(info.usedRatio == 1)
+        #expect(SubscriptionUserInfo(upload: Int.min, download: 12).used == 12)
+    }
+
+    @MainActor @Test func overviewRemaining() {
+        let model = OverviewViewModel()
+        model.subscriptions = [SubscriptionEntity(total: 0)]
+        #expect(model.subscriptionRemaining == nil)
+        model.subscriptions = [SubscriptionEntity(upload: 5, download: 8, total: 10)]
+        #expect(model.subscriptionRemaining == 0)
+        model.subscriptions.append(SubscriptionEntity(upload: Int.max - 1, total: Int.max))
+        #expect(model.subscriptionRemaining == 1)
+        model.subscriptions = [SubscriptionEntity(total: Int.max), SubscriptionEntity(total: Int.max)]
+        #expect(model.subscriptionRemaining == 2 * Double(Int.max))
+    }
+
     @Test func parsesStandardHeader() {
         let info = SubscriptionUserInfo.parse(header: "upload=1024; download=2048; total=10737418240; expire=1700000000")
         #expect(info == SubscriptionUserInfo(upload: 1024, download: 2048, total: 10737418240, expire: 1700000000))

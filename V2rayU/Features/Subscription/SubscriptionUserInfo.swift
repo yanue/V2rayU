@@ -20,7 +20,10 @@ struct SubscriptionUserInfo: Equatable {
     /// 到期时间 (unix 秒), 0 表示未知 / 永久
     var expire: Int = 0
 
-    var used: Int { upload + download }
+    var used: Int {
+        let sum = max(0, upload).addingReportingOverflow(max(0, download))
+        return sum.overflow ? Int.max : sum.partialValue
+    }
     var hasTraffic: Bool { total > 0 || used > 0 }
     var hasExpire: Bool { expire > 0 }
     var isEmpty: Bool { !hasTraffic && !hasExpire }

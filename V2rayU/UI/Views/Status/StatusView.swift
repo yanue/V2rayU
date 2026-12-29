@@ -222,10 +222,10 @@ final class OverviewViewModel: ObservableObject {
     }
 
     /// 订阅剩余流量合计 (只算机场返回了总量的), 没有返回 nil
-    var subscriptionRemaining: Int? {
+    var subscriptionRemaining: Double? {
         let withTotal = subscriptions.map(\.userInfo).filter { $0.total > 0 }
         guard !withTotal.isEmpty else { return nil }
-        return withTotal.reduce(0) { $0 + max(0, $1.total - $1.used) }
+        return withTotal.reduce(0.0) { $0 + Double(max(0, $1.total - $1.used)) }
     }
 
     /// 最近的到期时间
@@ -734,8 +734,8 @@ struct StatusView: View {
 
     private var tiles: some View {
         let p = vm.runningProfile
-        let today = Double((p?.todayUp ?? 0) + (p?.todayDown ?? 0))
-        let remaining = vm.subscriptionRemaining.map { formatBytesFixed(Double($0), base: 1024) }
+        let today = Double(p?.todayUp ?? 0) + Double(p?.todayDown ?? 0)
+        let remaining = vm.subscriptionRemaining.map { formatBytesFixed($0, base: 1024) }
         let expire = vm.nearestExpire
         return HStack(spacing: 12) {
             tile(icon: "arrow.up.arrow.down", title: String(localized: .OverviewToday),
