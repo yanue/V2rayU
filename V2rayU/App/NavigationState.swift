@@ -30,10 +30,14 @@ enum SettingsTab {
 final class NavigationState: ObservableObject {
     static let shared = NavigationState()
 
+    var endPageEditing: (() -> Void)?
+
     @Published var mainTab: MainTab = .server {
+        willSet { if newValue != mainTab { endPageEditing?() } }
         didSet { crashBreadcrumb("tab \(mainTab)") }
     }
     @Published var settingTab: SettingsTab = .general {
+        willSet { if mainTab == .setting && newValue != settingTab { endPageEditing?() } }
         didSet { crashBreadcrumb("setting tab \(settingTab)") }
     }
     @Published var coreSettingTab: CoreSettingTab? {

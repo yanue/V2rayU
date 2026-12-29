@@ -12,9 +12,26 @@ import SwiftUI
 // MARK: - Alert 对话框
 
 @MainActor
+func visiblePresentationWindow(_ requested: NSWindow? = nil) -> NSWindow? {
+    if let requested { return requested.isVisible && !requested.isMiniaturized ? requested : nil }
+    let candidates = [MainWindowManager.shared.mainWindow, NSApp.mainWindow]
+    return candidates.compactMap { $0 }.first { $0.isVisible && !$0.isMiniaturized }
+}
+
+@MainActor
+func openPanelParent(_ window: NSWindow) -> NSWindow? {
+    var parent = window
+    while let sheet = parent.attachedSheet {
+        guard !(sheet is NSSavePanel) else { return nil }
+        if !sheet.isVisible { break }
+        parent = sheet
+    }
+    return parent
+}
+
+@MainActor
 func presentAlert(_ alert: NSAlert, attachedTo window: NSWindow? = nil) async -> NSApplication.ModalResponse {
-    // 避免 menu-bar 模式无主窗口时 fallback 到弹出窗口（如更新窗口）
-    let win = window ?? MainWindowManager.shared.mainWindow ?? NSApp.mainWindow
+    let win = visiblePresentationWindow(window)
     return await withCheckedContinuation { continuation in
         if let win {
             alert.beginSheetModal(for: win) { response in
@@ -32,7 +49,9 @@ func presentAlert(_ alert: NSAlert, attachedTo window: NSWindow? = nil) async ->
 
 @MainActor
 func presentOpenPanel(_ panel: NSOpenPanel, attachedTo window: NSWindow? = nil) async -> NSApplication.ModalResponse {
-    let win = window ?? MainWindowManager.shared.mainWindow ?? NSApp.mainWindow
+    let parent = visiblePresentationWindow(window)
+    let win = parent.flatMap(openPanelParent)
+    if win == nil, parent != nil { return .cancel }
     return await withCheckedContinuation { continuation in
         if let win {
             panel.beginSheetModal(for: win) { response in
@@ -82,7 +101,7 @@ func alertDialog(title: String, message: String, blocking: Bool = false) {
         if let icon = NSImage(named: "V2rayU") {
             alert.icon = icon
         }
-        let alertWindow = MainWindowManager.shared.mainWindow ?? NSApp.mainWindow
+        let alertWindow = visiblePresentationWindow()
         if let window = alertWindow {
             alert.beginSheetModal(for: window) { _ in }
         } else {

@@ -43,6 +43,9 @@ class MainWindowManager {
 
             // 2.3 关键：设置代理，触发 windowWillClose 等
             window.delegate = window
+            NavigationState.shared.endPageEditing = { [weak window] in
+                window?.endPageEditing()
+            }
 
             // 2.4 配置窗口内容和大小
             window.contentViewController = hostingVC
@@ -73,11 +76,14 @@ class MainWindowManager {
         // 3. 先激活应用（必须同步，确保窗口能正确接收焦点）
         NSApp.activate(ignoringOtherApps: true)
         // 4. 显示窗口
+        if let win = windowController?.window, win.isMiniaturized {
+            win.deminiaturize(nil)
+        }
         windowController?.showWindow(nil)
         // 5. 延迟置前，确保菜单 tracking 结束后窗口能正确弹出
         DispatchQueue.main.async { [weak self] in
             guard let win = self?.windowController?.window else { return }
-            win.makeKeyAndOrderFront(nil)
+            (win.attachedSheet ?? win).makeKeyAndOrderFront(nil)
             win.orderFrontRegardless()
         }
     }

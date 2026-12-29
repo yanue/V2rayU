@@ -65,10 +65,14 @@ class ShareWindowManager {
         }
         
         // 4. 显示并确保成为 key window
+        if let win = windowController?.window, win.isMiniaturized {
+            win.deminiaturize(nil)
+        }
         windowController?.showWindow(nil)
         if let win = windowController?.window {
             win.makeKeyAndOrderFront(nil)
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak win] in
+                guard let win, win.isVisible, !win.isMiniaturized else { return }
                 win.orderFrontRegardless()
             }
         }

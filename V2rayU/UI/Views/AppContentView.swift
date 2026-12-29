@@ -8,8 +8,6 @@ import SwiftUI
 struct ContentView: View {
     @ObservedObject private var navigationState = NavigationState.shared
     @State private var version = getAppVersion()
-    @State private var alertMessage: String = ""
-    @State private var showAlert = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -110,18 +108,7 @@ struct ContentView: View {
         }
         // 窗口用了 fullSizeContentView, 不让出标题栏的高度
         .ignoresSafeArea()
-        .alert(String(localized: .DownloadHint), isPresented: $showAlert) {
-            Button(String(localized: .Confirm)) { }
-        } message: {
-            Text(alertMessage)
-        }
-        .onReceive(CoreViewModel.shared.$showAlert) { shouldShow in
-            if shouldShow {
-                alertMessage = CoreViewModel.shared.errorMsg
-                showAlert = true
-                CoreViewModel.shared.showAlert = false
-            }
-        }
+        .background(CoreUpdateAlert())
     }
   
     /// 侧边栏分组小标题
@@ -155,5 +142,19 @@ struct ContentView: View {
         }
         .buttonStyle(.plain) // Remove default button styling
         .focusable(false)
+    }
+}
+
+private struct CoreUpdateAlert: View {
+    @ObservedObject private var model = CoreViewModel.shared
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .alert(String(localized: .DownloadHint), isPresented: $model.showAlert) {
+                Button(String(localized: .Confirm)) { }
+            } message: {
+                Text(model.errorMsg)
+            }
     }
 }

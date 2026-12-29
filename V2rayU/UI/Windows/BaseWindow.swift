@@ -24,7 +24,7 @@ class BaseWindow: NSWindow, NSWindowDelegate {
     // 因使用 NSStatusItem 自定义显示tray, 导致打开窗口无法自动监听相关快捷键, 这种手动监听对应的快捷键
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown,
-              event.modifierFlags.contains(.command),
+              event.modifierFlags.intersection([.command, .option, .control, .shift, .function]) == .command,
               let chars = event.charactersIgnoringModifiers?.lowercased()
         else {
             return super.performKeyEquivalent(with: event)
@@ -44,8 +44,14 @@ class BaseWindow: NSWindow, NSWindowDelegate {
         }
     }
     
+    @discardableResult
+    func endPageEditing() -> Bool {
+        guard attachedSheet == nil, firstResponder is NSTextView else { return true }
+        return makeFirstResponder(nil)
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        // 允许窗口关闭
+        endPageEditing()
         return true
     }
     
@@ -58,7 +64,7 @@ class BaseWindow: NSWindow, NSWindowDelegate {
             let windows = NSApplication.shared.windows
             // 过滤出用户可见的普通窗口
             let visibleMainWindows = windows.filter { window in
-                window.isVisible && window.isKeyWindow && window.level == .normal
+                window.isVisible && window.level == .normal && window.canBecomeMain
             }
             // 如果没有可见的主窗口
             if visibleMainWindows.isEmpty {
