@@ -14,8 +14,13 @@ struct ProfileStore: StoreProtocol {
 
     static let shared = ProfileStore()
 
-    let dbReader: DatabaseReader = AppDatabase.shared.reader
-    let dbWriter: DatabaseWriter = AppDatabase.shared.dbWriter
+    let dbReader: DatabaseReader
+    let dbWriter: DatabaseWriter
+
+    init(database: AppDatabase = .shared) {
+        dbReader = database.reader
+        dbWriter = database.dbWriter
+    }
     
     @discardableResult
     func insert(_ entity: ProfileEntity) -> Bool {
@@ -81,10 +86,17 @@ struct ProfileStore: StoreProtocol {
         return item
     }
 
-    func getFastOne() -> ProfileEntity? {
+    func getFastOne(excluding currentUUID: String? = nil) -> ProfileEntity? {
         do {
             return try dbReader.read { db in
-                try ProfileEntity.order(ProfileEntity.Columns.speed.desc).fetchOne(db)
+                let speed = ProfileEntity.Columns.speed
+                var candidates = ProfileEntity.all()
+                if let currentUUID {
+                    candidates = candidates.filter(ProfileEntity.Columns.uuid != currentUUID)
+                }
+                if let fastest = try candidates.filter(speed >= 0).order(speed.asc).fetchOne(db) { return fastest }
+                if currentUUID != nil { return try candidates.order(sql: "RANDOM()").fetchOne(db) }
+                return try candidates.order(ProfileEntity.Columns.sort.asc).fetchOne(db)
             }
         } catch {
             logger.error("ProfileStore.getFastOne error: \(error)")

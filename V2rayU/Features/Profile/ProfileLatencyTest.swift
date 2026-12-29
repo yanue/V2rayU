@@ -32,7 +32,6 @@ actor LatencyTestRunner {
         }
         inPing = true
         killAllPing()
-        finishedCount = 0
 
         let items = ProfileStore.shared.fetchAll()
         guard !items.isEmpty else {
@@ -40,12 +39,6 @@ actor LatencyTestRunner {
             inPing = false
             NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: await localized(.PingNoNodes))
             return
-        }
-
-        totalCount = items.count
-
-        Task {
-            await AppMenuManager.shared.refreshPingTip(pingTip: " - " + String(localized: .Testing) + "(\(finishedCount)/\(totalCount))")
         }
 
         logger.info("Ping started.")
@@ -60,6 +53,9 @@ actor LatencyTestRunner {
 
         runID += 1
         let currentRun = runID
+        finishedCount = 0
+        totalCount = items.count
+        await refreshProgress()
         let maxPublishers = await AppSettings.shared.safeLatencyTestConcurrency
 
         // 替代 Combine flatMap(maxPublishers:) + withCheckedContinuation，
@@ -74,11 +70,7 @@ actor LatencyTestRunner {
                 count += 1
                 group.addTask {
                     NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: "Ping-start: \(item.remark)")
-                    do {
-                        try await self.pingEachServer(item: item)
-                    } catch {
-                        NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: "Ping-fail: \(item.remark) - \(error.localizedDescription)")
-                    }
+                    await self.pingEachServer(item: item)
                 }
             }
         }
@@ -106,25 +98,25 @@ actor LatencyTestRunner {
         inPing = false
     }
 
-    private func pingEachServer(item: ProfileEntity) async throws {
-        let speed: Int
-        if await InUseWireGuard.check(item) {
-            speed = await InUseWireGuard.pingThroughRunningCore(item)
-        } else {
-            let ping = ProfileLatencyTest(uuid: item.uuid)
-            try await ping.run()
-            speed = await ping.getSpeed()
+    private func refreshProgress() async {
+        await AppMenuManager.shared.refreshPingTip(pingTip: " - " + String(localized: .Testing) + "(\(finishedCount)/\(totalCount))")
+    }
+
+    private func pingEachServer(item: ProfileEntity) async {
+        do {
+            let speed: Int
+            if await InUseWireGuard.check(item) {
+                speed = await InUseWireGuard.pingThroughRunningCore(item)
+            } else {
+                speed = try await ProfileLatencyTest(uuid: item.uuid).run()
+            }
+            let result = speed >= 0 ? "Ping-done: \(item.remark) - \(speed) ms" : "Ping-fail: \(item.remark)"
+            NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: result)
+        } catch {
+            NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: "Ping-fail: \(item.remark) - \(error.localizedDescription)")
         }
-
-        // MARK: - Fix 2: 在任务完成后再递增计数，进度条有实际意义
-
         finishedCount += 1
-
-        Task {
-            await AppMenuManager.shared.refreshPingTip(pingTip: " - " + String(localized: .Testing) + "(\(finishedCount)/\(totalCount))")
-        }
-
-        NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: "Ping-done: \(item.remark) - \(speed) ms")
+        await refreshProgress()
     }
 
     // MARK: - Fix 6: pingOne 检查 inPing 状态，防止与 run() 并发
@@ -136,19 +128,17 @@ actor LatencyTestRunner {
             return
         }
         inPing = true
-        defer {
-            Task { await self.setInPingFalse() }
-        }
+        defer { setInPingFalse() }
         NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: await localized(.PingStartNode))
         await pingTaskGroup(items: [item])
     }
 }
 
 actor ProfileLatencyTest {
-    private var uuid: String = ""
+    private let uuid: String
+    private let store: ProfileStore
     private var item: ProfileEntity = ProfileEntity()
-    private var process: Process = Process()
-    private var jsonFile: String = ""
+    private let jsonFile: String
     private var bindPort: UInt16 = 0
     /// 测速用的 latency-in SOCKS 入站端口
     private var latencyPort: UInt16 = 0
@@ -156,60 +146,55 @@ actor ProfileLatencyTest {
 
     private var serverIpCache: [String: String] = [:]
 
-    init(uuid: String) {
+    init(uuid: String, store: ProfileStore = .shared, configDirectory: String = AppHomePath) {
         self.uuid = uuid
+        self.store = store
+        jsonFile = "\(configDirectory)/.config.\(uuid).json"
     }
 
-    func getSpeed() -> Int {
-        return item.speed
-    }
-
-    func run() async throws {
-        guard let fetched = ProfileStore.shared.fetchOne(uuid: uuid) else {
+    func run() async throws -> Int {
+        guard let fetched = store.fetchOne(uuid: uuid) else {
             throw NSError(domain: "ProfileLatencyTestError", code: 404, userInfo: [NSLocalizedDescriptionKey: "Item not found"])
         }
         // 测试前自动获取证书指纹（allowInsecure 已被新 Xray-core 移除）；失败则由 AdaptCore 回退 Sing-Box。
-        let item = await CertPinningCoordinator.ensurePinnedCert(for: fetched)
-        self.item = item
+        item = await CertPinningCoordinator.ensurePinnedCert(for: fetched)
+        item.speed = -1
+        defer { store.updateSpeed(uuid: uuid, speed: item.speed) }
         bindPort = getRandomPort()
         repeat {
             latencyPort = getRandomPort()
         } while latencyPort == bindPort
         coreType = item.AdaptCore()
-        jsonFile = "\(AppHomePath)/.config.\(item.uuid).json"
 
-        createV2rayJsonFileForPing()
-
-        try await launchProcess()
+        try createV2rayJsonFileForPing()
+        defer { try? FileManager.default.removeItem(atPath: jsonFile) }
+        let process = try Self.startCore(executable: getCoreFile(mode: coreType), config: jsonFile)
+        defer { Self.stopCore(process) }
+        try await waitForCore()
         try await ping()
-        terminate()
+        return item.speed
     }
 
     private func ping() async throws {
-        defer {
-            ProfileStore.shared.updateSpeed(uuid: self.item.uuid, speed: self.item.speed)
-        }
         do {
             let pingTime = try await LatencyTester.test(socksPort: latencyPort)
             item.speed = pingTime
 
             if let serverIp = await fetchServerIp(port: bindPort), !serverIp.isEmpty {
                 item.serverIp = serverIp
-                ProfileStore.shared.updateServerIp(uuid: self.item.uuid, serverIp: serverIp)
+                store.updateServerIp(uuid: self.item.uuid, serverIp: serverIp)
 
                 if let serverRegion = await fetchServerLocation(ip: serverIp), !serverRegion.isEmpty {
                     item.serverRegion = serverRegion
-                    ProfileStore.shared.updateServerRegion(uuid: self.item.uuid, serverRegion: serverRegion)
+                    store.updateServerRegion(uuid: self.item.uuid, serverRegion: serverRegion)
                     logger.info("Server IP location: \(self.item.remark), \(serverIp) -> \(serverRegion)")
                 }
             }
 
             logger.info("Ping success: \(self.item.remark), \(self.item.uuid) \(pingTime)ms")
-            NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: "Ping-success: \(self.item.remark) - \(pingTime)ms")
         } catch {
-            item.speed = -1
-            NotificationCenter.default.post(name: NOTIFY_UPDATE_LATENCY_TEST, object: "Ping-error: \(self.item.remark) - \(error)")
             logger.info("Ping error: \(self.item.remark), \(self.item.uuid) \(error)")
+            throw error
         }
     }
 
@@ -311,59 +296,38 @@ actor ProfileLatencyTest {
         }
     }
 
-    private func terminate() {
-        logger.info("ping end: \(self.item.remark) - \(self.item.speed)")
-        do {
-            if process.isRunning {
-                process.interrupt()
-                process.terminate()
-                process.waitUntilExit()
-            }
-            try FileManager.default.removeItem(at: URL(fileURLWithPath: jsonFile))
-        } catch {
-            logger.info("remove ping config error: \(error)")
-        }
-    }
-
-    private func createV2rayJsonFileForPing() {
+    private func createV2rayJsonFileForPing() throws {
         let vCfg = CoreConfigHandler()
         let jsonText = vCfg.toJSON(item: item, httpPort: String(bindPort), latencyPort: String(latencyPort))
-        do {
-            try jsonText.write(to: URL(fileURLWithPath: jsonFile), atomically: true, encoding: .utf8)
-        } catch {
-            logger.info("Failed to write JSON file: \(error)")
-        }
+        try jsonText.write(to: URL(fileURLWithPath: jsonFile), atomically: true, encoding: .utf8)
     }
 
-    private func createProcess(command: String) -> Process {
+    static func startCore(executable: String, config: String) throws -> Process {
         let process = Process()
-        process.launchPath = "/bin/bash"
-        process.arguments = ["-c", command]
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.currentDirectoryURL = URL(fileURLWithPath: config).deletingLastPathComponent()
+        process.arguments = ["run", "-c", config]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { _process in
-            if _process.terminationStatus != EXIT_SUCCESS {
-                _process.terminate()
-                _process.waitUntilExit()
-            }
-        }
+        try process.run()
         return process
     }
 
-    private func launchProcess() async throws {
-        let corePath = getCoreFile(mode: coreType)
-        let pingCmd = "cd \(AppHomePath) && \(corePath) run -c \(jsonFile)"
-        process = createProcess(command: pingCmd)
-        process.launch()
+    static func stopCore(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+    }
 
+    private func waitForCore() async throws {
         let ready = await waitForPortReady(bindPort, timeout: 2)
         if !ready {
-            terminate()
             throw NSError(domain: "ProfileLatencyTestError", code: -1, userInfo: [NSLocalizedDescriptionKey: "Port \(bindPort) not ready after timeout"])
         }
         let latencyReady = await waitForPortReady(latencyPort, timeout: 2)
         if !latencyReady {
-            terminate()
             throw NSError(domain: "ProfileLatencyTestError", code: -1, userInfo: [NSLocalizedDescriptionKey: "Latency port \(latencyPort) not ready after timeout"])
         }
     }
@@ -387,7 +351,7 @@ enum InUseWireGuard {
         }
         guard turnOn else { return false }
         if !runningCombination.isEmpty {
-            let combination = CombinedConfigStore.shared.getValidCombination(uuid: runningCombination)
+            let combination = CombinedConfigStore.shared.fetchOne(uuid: runningCombination)
             return combination?.groups.contains { $0.outboundProfileUUIDs.contains(item.uuid) } ?? false
         }
         return runningProfile == item.uuid
@@ -507,29 +471,7 @@ actor RunningProfileCheck {
             return
         }
 
-        let serverList = ProfileStore.shared.fetchAll()
-        guard serverList.count > 1 else {
-            return
-        }
-
-        var pingedSvrs = [String: Int]()
-        var allSvrs = [String]()
-
-        for svr in serverList where svr.uuid != uuid {
-            allSvrs.append(svr.uuid)
-            if svr.speed != -1 {
-                pingedSvrs[svr.uuid] = svr.speed
-            }
-        }
-
-        let newSvrName: String
-        if let fastestSvr = pingedSvrs.sorted(by: { $0.value < $1.value }).first {
-            newSvrName = fastestSvr.key
-        } else if let randomSvr = allSvrs.randomElement() {
-            newSvrName = randomSvr
-        } else {
-            return
-        }
+        guard let newSvrName = ProfileStore.shared.getFastOne(excluding: uuid)?.uuid else { return }
 
         logger.info(" - choose new server: \(newSvrName)")
         UserDefaults.set(forKey: .runningProfile, value: newSvrName)

@@ -1,10 +1,65 @@
 import Foundation
+import GRDB
 import Network
 import Testing
 @testable import V2rayU
 
 /// 延迟测量: 取样逻辑、配置里的 latency-in 入站、实际请求的连接复用
 @Suite struct LatencyTests {
+    @Test func failedSetupInvalidatesOnlyTheMeasuredSpeed() async throws {
+        let store = ProfileStore(database: try AppDatabase(DatabaseQueue()))
+        let measured = ProfileEntity(speed: 30, protocol: .trojan, address: "127.0.0.1", port: 443, password: "test", security: .tls, allowInsecure: false)
+        let other = ProfileEntity(speed: 60)
+        try #require(store.insert(measured))
+        try #require(store.insert(other))
+        #expect(store.getFastOne()?.uuid == measured.uuid)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let test = ProfileLatencyTest(uuid: measured.uuid, store: store, configDirectory: missing.path)
+        await #expect(throws: (any Error).self) { try await test.run() }
+        #expect(store.fetchOne(uuid: measured.uuid)?.speed == -1)
+        #expect(store.fetchOne(uuid: other.uuid)?.speed == 60)
+        #expect(store.getFastOne()?.uuid == other.uuid)
+    }
+
+    @Test func unmeasuredBackupsRemainAvailable() throws {
+        let store = ProfileStore(database: try AppDatabase(DatabaseQueue()))
+        let current = ProfileEntity(speed: 20)
+        let backup = ProfileEntity()
+        try #require(store.insert(current))
+        #expect(store.getFastOne(excluding: current.uuid) == nil)
+        try #require(store.insert(backup))
+        #expect(store.getFastOne(excluding: current.uuid)?.uuid == backup.uuid)
+    }
+
+    @Test func launchFailureThrowsInsteadOfAborting() {
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        #expect(throws: (any Error).self) {
+            try ProfileLatencyTest.startCore(executable: missing, config: missing + ".json")
+        }
+    }
+
+    @Test func unresponsiveCoreCannotBlockCleanup() async throws {
+        let process = Process()
+        let ready = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "trap '' TERM; echo ready; exec /bin/sleep 10"]
+        process.standardOutput = ready
+        try process.run()
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        try #require(!ready.fileHandleForReading.availableData.isEmpty)
+        ProfileLatencyTest.stopCore(process)
+        for _ in 0..<60 where process.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!process.isRunning)
+        if !process.isRunning { #expect(process.terminationStatus == SIGKILL) }
+    }
+
+    @Test func coreLaunchKeepsConfigAsOneArgument() throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("ping test; name.json").path
+        let process = try ProfileLatencyTest.startCore(executable: "/usr/bin/true", config: config)
+        process.waitUntilExit()
+        #expect(process.arguments == ["run", "-c", config])
+        #expect(process.terminationStatus == 0)
+    }
 
     // MARK: - LatencySampler
 

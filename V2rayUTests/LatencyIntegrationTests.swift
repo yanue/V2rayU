@@ -193,13 +193,7 @@ import Testing
         try json.write(to: file, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: file) }
 
-        let core = Process()
-        core.executableURL = URL(fileURLWithPath: getCoreFile(mode: coreType))
-        core.arguments = ["run", "-c", file.path]
-        core.currentDirectoryURL = URL(fileURLWithPath: AppHomePath)
-        core.standardOutput = FileHandle.nullDevice
-        core.standardError = FileHandle.nullDevice
-        try core.run()
+        let core = try ProfileLatencyTest.startCore(executable: getCoreFile(mode: coreType), config: file.path)
         defer {
             core.terminate()
             core.waitUntilExit()
