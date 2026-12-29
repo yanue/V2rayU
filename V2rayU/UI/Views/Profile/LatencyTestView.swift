@@ -14,7 +14,6 @@ struct LatencyTestView: View {
     var onClose: () -> Void
     @State private var logs: [String] = []
     @State private var isTesting: Bool = false
-    @State private var scrollProxy: ScrollViewProxy? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -95,8 +94,9 @@ struct LatencyTestView: View {
                                 }.padding(.top, 80)
                                 Spacer()
                             } else {
-                                ForEach(logs.indices, id: \ .self) { idx in
-                                    Text(logs[idx])
+                                let messages = logs
+                                ForEach(messages.indices, id: \.self) { idx in
+                                    Text(messages[idx])
                                         .font(.system(size: 13, design: .monospaced))
                                         .foregroundColor(.primary)
                                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -106,13 +106,10 @@ struct LatencyTestView: View {
                         }
                         .padding(.horizontal, 20)
                     }
-                    .onAppear { scrollProxy = proxy }
-                    .onChange(of: logs) { _,_ in
-                        if let last = logs.indices.last {
-                            DispatchQueue.main.async {
-                                proxy.scrollTo(last, anchor: .bottom)
-                            }
-                        }
+                    .task(id: logs.count) {
+                        await Task.yield()
+                        guard !Task.isCancelled, let last = logs.indices.last else { return }
+                        proxy.scrollTo(last, anchor: .bottom)
                     }
                 }
                 .frame(minHeight: 150, maxHeight: 220)
