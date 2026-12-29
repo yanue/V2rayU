@@ -384,9 +384,7 @@
 "Testing" = "测试中";
 "ImportServersFromClipboard" = "从剪贴板导入服务器";
 "ScanQRCodeFromScreen" = "扫描屏幕二维码";
-"ScanCaptureExplanation" = "识别二维码需要截取当前屏幕画面。画面仅在本机识别，不保存、不上传，也不会录音。";
-"ScanContinue" = "继续";
-"ScanCapturePermissionRequired" = "请在“系统设置 → 隐私与安全性”中允许 V2rayU 录制屏幕，然后重新扫码。";
+"ScanCapturePermissionRequired" = "系统未允许当前运行的 V2rayU 截取屏幕。请在“系统设置 → 隐私与安全性”中允许屏幕录制。如果已经开启，请完全退出并重新打开 V2rayU，再扫码。";
 "ScanCaptureFailed" = "无法截取屏幕画面，请重试。";
 "ScanNoSupportedCode" = "未发现支持的二维码。";
 "ShareQrCode" = "分享二维码";

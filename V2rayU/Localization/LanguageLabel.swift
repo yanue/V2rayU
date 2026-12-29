@@ -377,8 +377,6 @@ enum LanguageLabel: String, CaseIterable {
     case Testing
     case ImportServersFromClipboard
     case ScanQRCodeFromScreen
-    case ScanCaptureExplanation
-    case ScanContinue
     case ScanCapturePermissionRequired
     case ScanCaptureFailed
     case ScanNoSupportedCode

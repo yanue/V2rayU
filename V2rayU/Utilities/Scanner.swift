@@ -1,32 +1,51 @@
 import Cocoa
 import CoreGraphics
 import CoreImage
+import ScreenCaptureKit
 
 class Scanner {
-    enum ScanResult {
-        case captureFailed, notFound
+    enum ScanResult: Equatable {
+        case permissionDenied, captureFailed, notFound
         case found(String)
     }
 
-    static func scanQRCodeFromScreen() -> ScanResult {
-        var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return .captureFailed }
-        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetActiveDisplayList(count, &displays, &count) == .success, count > 0,
-              let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
-                                        options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else {
-            return .captureFailed
-        }
-
-        var result = ScanResult.notFound
-        for display in displays.prefix(Int(count)) {
-            guard let image = CGDisplayCreateImage(display) else {
-                result = .captureFailed
-                continue
+    static func scanQRCodeFromScreen() async -> ScanResult {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            return await scan(content.displays) { display in
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let config = SCStreamConfiguration()
+                config.width = Int(filter.contentRect.width * CGFloat(filter.pointPixelScale))
+                config.height = Int(filter.contentRect.height * CGFloat(filter.pointPixelScale))
+                config.showsCursor = false
+                return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             }
-            let features = detector.features(in: CIImage(cgImage: image))
-            if let uri = firstValidURI(features.compactMap { ($0 as? CIQRCodeFeature)?.messageString }) {
-                return .found(uri)
+        } catch {
+            return captureError(error)
+        }
+    }
+
+    private static func captureError(_ error: Error) -> ScanResult {
+        let failure = error as NSError
+        logger.error("Screen capture failed: \(failure.domain) \(failure.code)")
+        return failure.domain == SCStreamErrorDomain && failure.code == SCStreamError.Code.userDeclined.rawValue
+            ? .permissionDenied : .captureFailed
+    }
+
+    static func scan<Display>(_ displays: [Display], capture: (Display) async throws -> CGImage) async -> ScanResult {
+        guard !displays.isEmpty, let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+            options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else { return .captureFailed }
+        var result = ScanResult.notFound
+        for display in displays {
+            do {
+                let image = try await capture(display)
+                let features = detector.features(in: CIImage(cgImage: image))
+                if let uri = firstValidURI(features.compactMap { ($0 as? CIQRCodeFeature)?.messageString }) {
+                    return .found(uri)
+                }
+            } catch {
+                result = captureError(error)
+                if result == .permissionDenied { return result }
             }
         }
         return result
